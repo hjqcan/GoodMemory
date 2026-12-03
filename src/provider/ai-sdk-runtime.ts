@@ -286,6 +286,17 @@ function buildOpenAICompatibleHeaders(config: AISDKModelConfig): Record<string, 
   return headers;
 }
 
+function gatewayHttpError(response: Response, detail: string, payload?: unknown): Error {
+  const provider = (payload as { error?: { code?: unknown; type?: unknown } } | null)?.error;
+  const code = provider?.code;
+  const knownCode = code === "model_not_found" || code === "insufficient_quota" || code === "rate_limit_exceeded"
+    ? code : provider?.type === "rate_limit_error" ? "rate_limit_exceeded" : undefined;
+  return Object.assign(new Error(`OpenAI-compatible gateway error ${response.status}: ${detail}`), {
+    statusCode: response.status,
+    ...(knownCode && { code: knownCode }),
+  });
+}
+
 function extractOpenAICompatibleErrorMessage(payload: unknown): string | null {
   if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
     return null;
@@ -655,9 +666,7 @@ async function requestOpenAICompatibleTextInternal(
         payload = JSON.parse(body);
       } catch {
         if (!response.ok) {
-          throw new Error(
-            `OpenAI-compatible gateway error ${response.status}: ${response.statusText || "Invalid JSON response"}`,
-          );
+          throw gatewayHttpError(response, response.statusText || "Invalid JSON response");
         }
 
         throw new Error("Malformed openai-compatible gateway response: expected a JSON body.");
@@ -666,9 +675,7 @@ async function requestOpenAICompatibleTextInternal(
 
     const gatewayError = extractOpenAICompatibleErrorMessage(payload);
     if (!response.ok) {
-      throw new Error(
-        `OpenAI-compatible gateway error ${response.status}: ${gatewayError ?? (response.statusText || "Request failed")}`,
-      );
+      throw gatewayHttpError(response, gatewayError ?? (response.statusText || "Request failed"), payload);
     }
 
     return {
@@ -679,9 +686,7 @@ async function requestOpenAICompatibleTextInternal(
 
   if (!response.ok) {
     const body = await runWithinRequestDeadline(() => response.text());
-    throw new Error(
-      `OpenAI-compatible gateway error ${response.status}: ${body.trim() || response.statusText || "Request failed"}`,
-    );
+    throw gatewayHttpError(response, body.trim() || response.statusText || "Request failed");
   }
 
   if (!response.body) {

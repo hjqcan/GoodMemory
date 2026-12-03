@@ -73,14 +73,19 @@ export function createRememberExtractionPipeline(config: RememberEngineConfig) {
   ): MessageAnnotation | undefined =>
     input.annotations?.find((annotation) => annotation.messageIndex === messageIndex);
 
-  const getNoteAnnotatedMessageIndexes = (
+  const getWholeMessageIndexes = (
     input: MemoryExtractionInput,
+    optOutIndexes: ReadonlySet<number>,
   ): ReadonlySet<number> =>
     new Set(
       (input.annotations ?? [])
         .filter(
-          (annotation) =>
-            annotation.kindHint === "note" && annotation.remember === "always",
+          (annotation) => annotation.remember === "always" && (
+            annotation.kindHint === "note" ||
+            (annotation.wholeMessage && annotation.kindHint === "feedback" &&
+              annotation.confirmed && input.messages[annotation.messageIndex]?.role === "user" &&
+              !optOutIndexes.has(annotation.messageIndex))
+          ),
         )
         .map((annotation) => annotation.messageIndex),
     );
@@ -624,7 +629,7 @@ export function createRememberExtractionPipeline(config: RememberEngineConfig) {
     explicitOptOutSourceIndexes: ReadonlySet<number>,
   ): MemoryExtractionResult => {
     const blockedIndexes = getNeverAnnotatedMessageIndexes(input);
-    const noteIndexes = getNoteAnnotatedMessageIndexes(input);
+    const wholeMessageIndexes = getWholeMessageIndexes(input, explicitOptOutSourceIndexes);
     const candidates = extraction.candidates
       .filter((candidate) =>
         ![
@@ -632,10 +637,8 @@ export function createRememberExtractionPipeline(config: RememberEngineConfig) {
           ...(candidate.sourceMessageIndexes ?? []),
         ].some((messageIndex) => blockedIndexes.has(messageIndex))
       )
-      // A note annotation replaces every extracted candidate from its message
-      // with the single whole-message candidate pushed below; sentence-level
-      // extraction must not survive as re-hinted note fragments (ADR-010 §2).
-      .filter((candidate) => !noteIndexes.has(candidate.sourceMessageIndex))
+      // The annotation below replaces fragments from this source with one authored record.
+      .filter((candidate) => !wholeMessageIndexes.has(candidate.sourceMessageIndex))
       .map((candidate) => {
         const annotation = findAnnotation(input, candidate.sourceMessageIndex);
         if (!annotation) {
@@ -678,6 +681,7 @@ export function createRememberExtractionPipeline(config: RememberEngineConfig) {
         };
       });
 
+    let wholeMessagesRepresented = 0;
     for (const annotation of input.annotations ?? []) {
       if (annotation.remember !== "always") {
         continue;
@@ -720,6 +724,11 @@ export function createRememberExtractionPipeline(config: RememberEngineConfig) {
         continue;
       }
 
+      if (wholeMessageIndexes.has(annotation.messageIndex)) wholeMessagesRepresented++;
+      const excerpt = annotation.sourceExcerpt;
+      if (excerpt !== undefined && (annotation.kindHint !== "feedback" || !annotation.wholeMessage ||
+          !annotation.confirmed || message.role !== "user" || !excerpt.trim() || !message.content.includes(excerpt)))
+        throw new Error("A workspace feedback excerpt must be taken verbatim from the current user message.");
       candidates.push({
         id: preserveSource
           ? `annotation-source-${annotation.messageIndex + 1}`
@@ -730,7 +739,7 @@ export function createRememberExtractionPipeline(config: RememberEngineConfig) {
         extractionSources: ["rules-only"],
         profileId: profile.id,
         presetId: profile.presetId,
-        content: message.content,
+        content: excerpt ?? message.content,
         sourceMessageIndex: annotation.messageIndex,
         sourceRole: message.role,
         metadata: preserveSource
@@ -744,8 +753,11 @@ export function createRememberExtractionPipeline(config: RememberEngineConfig) {
     }
 
     return {
-      ...extraction,
       candidates,
+      // A whole-message source now has an actual candidate, even if the sentence rules ignored it.
+      ignoredMessageCount: wholeMessagesRepresented
+        ? Math.min(extraction.ignoredMessageCount, input.messages.length - wholeMessagesRepresented)
+        : extraction.ignoredMessageCount,
     };
   };
 
@@ -780,7 +792,13 @@ export function createRememberExtractionPipeline(config: RememberEngineConfig) {
     const hasCorrectionCue = contentAnalyses.some(({ correctionCue }) =>
       correctionCue
     );
-    const hasDurableCue = contentAnalyses.some(({ durableCue }) => durableCue);
+    const uncoveredDurableCue = userMessages.some(({ messageIndex }) =>
+      input.sourceAnalyses.get(messageIndex)?.analysis.durableCue &&
+      !input.baselineExtraction.candidates.some((candidate) =>
+        candidate.sourceRole === "user" && candidate.kindHint !== "noise" &&
+        (candidate.sourceMessageIndex === messageIndex || candidate.sourceMessageIndexes?.includes(messageIndex))
+      )
+    );
     const hasUnderspecifiedReferenceState = input.baselineExtraction.candidates.some(
       (candidate) =>
         candidate.kindHint === "reference" &&
@@ -804,7 +822,7 @@ export function createRememberExtractionPipeline(config: RememberEngineConfig) {
 
     return (
       combinedUserContent.length >= AUTO_EXTRACTION_COMPLEXITY_CHAR_THRESHOLD ||
-      (input.baselineExtraction.candidates.length === 0 && hasDurableCue) ||
+      uncoveredDurableCue ||
       hasCorrectionCue ||
       hasUnderspecifiedReferenceState ||
       hasUnderspecifiedProjectState ||
@@ -1167,16 +1185,31 @@ export function createRememberExtractionPipeline(config: RememberEngineConfig) {
         "llm-assisted",
       );
     } catch (error) {
+      const failure = error as { statusCode?: unknown; code?: unknown; data?: {
+        error?: { code?: unknown; type?: unknown };
+      } } | null;
+      const code = failure?.statusCode;
+      const http = typeof code === "number" && Number.isInteger(code) && code >= 400 && code <= 599;
+      const extractionWarnings = ["assisted_extraction_failed"];
+      if (http) {
+        extractionWarnings.push(`assisted_extraction_http_${code}`);
+        const cause = failure?.data?.error?.code ?? failure?.code;
+        if (cause === "model_not_found" || cause === "insufficient_quota" || cause === "rate_limit_exceeded") {
+          extractionWarnings.push(`assisted_extraction_provider_${cause}`);
+        } else if (failure?.data?.error?.type === "rate_limit_error") {
+          extractionWarnings.push("assisted_extraction_provider_rate_limit_exceeded");
+        }
+      }
       console.error(
         "[goodmemory:remember] assisted extraction failed; preserving rules-only extraction",
         {
-          error: error instanceof Error ? error.message : String(error),
+          error: http ? `HTTP ${code}` : error instanceof Error ? error.message : String(error),
           requestedExtractionStrategy,
         },
       );
       return {
         extraction: baselineExtraction,
-        extractionWarning: "assisted_extraction_failed" as const,
+        extractionWarnings,
         explicitOptOutSourceIndexes,
         optOutTargetSelectors,
         producerInput,

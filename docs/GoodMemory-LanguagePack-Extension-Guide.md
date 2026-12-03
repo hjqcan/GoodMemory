@@ -115,6 +115,25 @@ candidate extractor. Changing either admission signal requires an
 `analyzerVersion` bump and a rebuild of derived projections. Canonical memories
 are not rewritten or deleted by that rebuild.
 
+The Chinese packs admit a personal open loop from the author's own statement
+of an outstanding task or plan. For example, `我明天会核对报价。` retains its
+time frame. A direction for this turn (`这轮我要看两份报价。`) and another
+speaker's dialogue carry no personal commitment. Independent standing
+instructions in the same message remain eligible. Episode follow-through
+also uses unquoted language: the noun `机会` in a status report supplies no
+evidence that the assistant undertook a task.
+
+A Chinese query can also name a preference topic explicitly. For example,
+`请沿用我的段落偏好` supplies `段落` to the preference selector. It checks
+active preference values for the literal topic before ordinary overlap
+ranking, even when the actual preference is longer than the request.
+
+An unprompted reaction such as `我喜欢她刚才说的那个比喻` describes a
+particular occurrence. The Chinese packs omit that clause from ordinary
+durable extraction, including the input to assisted extraction. An independent
+preference alongside it, a habitual action, or an explicit request to remember
+the example can still be saved. The original source message remains available.
+
 The shared author-attribution view recognizes a bounded line-based email
 container: `From:` followed by an optional header block and `Body:`, closed by
 an `End of email` line (also `pasted`, `quoted`, or `forwarded email`). Header

@@ -14,6 +14,8 @@ import {
   resolveSourceOfTruthDirective,
 } from "./packHelpers";
 import { parseCjkTemporalReference } from "./temporal";
+import { hasUnterminatedQuote, maskQuotedText } from "./generic";
+import { isBareContinuation } from "./workspaceFeedback";
 
 export type ChineseScript = "Hans" | "Hant";
 
@@ -59,11 +61,12 @@ const QUERY = {
 const CONTENT = {
   assistantAck:
     /^(好的|收到|明白|知道了|行|可以|沒問題|没问题|記住了|记住了|已記錄|已记录|已更新|好)\.?[。！!]?$/u,
-  assistantContinuity: /(会|會|继续|繼續|接下来|接下來|跟进|跟進|保持|下一步|待办|待辦|阻塞|已更新|确认|確認)/u,
+  assistantContinuity: /(?:我(?:们|們)?[会會]|继续|繼續|接下来|接下來|跟进|跟進|保持|下一步|待办|待辦|阻塞|已更新|确认|確認)/u,
   blockerFact: /(阻塞|阻碍|阻礙|卡点|卡點|卡住|审批|審批)/u,
   correctionCue: /(不再|改成|更正|更換|换成|換成|替代|取代|以.+(?:为准|為準))/u,
   dont: /(不要|别|別|禁止)/u,
   durableCue: /(记住|記住|以.+(?:为准|為準)|阻塞|阻礙|卡点|卡點|偏好|请保持|請保持|当前角色|當前角色|时区|時區|常用语言|常用語言|当前重点|當前重點|当前项目|當前專案|不再)/u,
+  explicitRemember: /(?:^|[。，,；;！？!?\n])\s*(?:[请請](?:你|您)?(?:帮我|幫我)?|帮我|幫我)(?:记着|記著|记下|記下)(?!的|了|[吗嗎])/u,
   focusFact: /(我当前重点是|我當前重點是|当前重点是|當前重點是)/u,
   negative: /(阻塞|阻碍|阻礙|失败|失敗|打开|打開|不稳定|不穩定|卡住|未完成)/u,
   openLoopFact: /(开环|開環|待办|待辦|未完成|签收|簽收|验收|驗收|验证|驗證)/u,
@@ -87,6 +90,12 @@ export function detectChinese(
   if (JAPANESE_SYLLABARY_PATTERN.test(joined)) {
     return "none";
   }
+  // Short writing continuations contain too little grammar for the default
+  // detector. Their simplified/traditional characters still identify the pack.
+  if (isBareContinuation(joined)) {
+    if (/[续写说讲请]/u.test(joined)) return script === "Hans" ? "distinctive" : "compatible";
+    if (/[續寫說講請]/u.test(joined)) return script === "Hant" ? "distinctive" : "compatible";
+  }
   const distinctive = script === "Hant"
     ? HANT_DISTINCTIVE_PATTERN
     : HANS_DISTINCTIVE_PATTERN;
@@ -106,6 +115,10 @@ export function detectChinese(
 }
 
 export function analyzeChineseQuery(query: string): LanguageQueryAnalysis {
+  const unquoted = hasUnterminatedQuote(query) ? "" : maskQuotedText(query);
+  const preferenceTopic =
+    /(?:^|[。！？!?；;，,\n])\s*(?:[请請]\s*)?(?:沿用|按照?|遵循|使用)我的([\p{L}\p{N}]{2,20}?)偏好(?=[。！？!?；;，,\s]|$)/u.exec(unquoted)?.[1] ??
+    /(?:^|[。！？!?；;，,\n])\s*我的([\p{L}\p{N}]{2,20}?)偏好(?:是什么|是什麼|有哪些|[？?])/u.exec(unquoted)?.[1];
   const temporalInterval =
     /(?:之间|之間|相隔)[^。！？?]{0,60}(?:过了|過了|经过|經過|多少|几|幾)[^。！？?]{0,20}(?:秒|分钟|分鐘|小时|小時|天|周|週|月|年)/u.test(
       query,
@@ -175,6 +188,7 @@ export function analyzeChineseQuery(query: string): LanguageQueryAnalysis {
       (QUERY.confirm.test(query) && QUERY.factConfirmationTarget.test(query)),
     focus,
     guidanceSeeking: QUERY.guidanceSeeking.test(query),
+    ...(preferenceTopic ? { preferenceTopic } : {}),
     history: !before && QUERY.history.test(query),
     openLoop,
     procedural: QUERY.procedural.test(query),
@@ -242,10 +256,10 @@ export function analyzeChineseContent(content: string): LanguageContentAnalysis 
     : "do";
   return {
     assistantAcknowledgement: CONTENT.assistantAck.test(content.trim()),
-    assistantContinuity: CONTENT.assistantContinuity.test(content),
+    assistantContinuity: CONTENT.assistantContinuity.test(maskQuotedText(content)),
     blockerFact: CONTENT.blockerFact.test(content),
     correctionCue: CONTENT.correctionCue.test(content),
-    durableCue: CONTENT.durableCue.test(content),
+    durableCue: CONTENT.durableCue.test(content) || CONTENT.explicitRemember.test(maskQuotedText(content)),
     factPolarity,
     feedbackKind,
     focusFact: CONTENT.focusFact.test(content),

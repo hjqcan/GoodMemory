@@ -708,11 +708,8 @@ export function enrichDuplicateFeedback(
   });
 }
 
-function buildEvidenceExcerpt(
-  candidate: ClassifiedCandidate,
-  sourceMessages: readonly SourceMessageRecord[],
-): string {
-  const excerpt = (sourceMessages[0]?.content ?? candidate.content).trim();
+function buildEvidenceExcerpt(text: string): string {
+  const excerpt = text.trim();
 
   if (excerpt.length <= EVIDENCE_MAX_EXCERPT_CHARS) {
     return excerpt;
@@ -791,6 +788,7 @@ export function buildCandidateEvidence(
   timestamp: string,
   language: SourceLanguageMetadata | string,
   sourceMessages: readonly SourceMessageRecord[] = [],
+  evidenceText?: string,
 ): EvidenceRecord {
   return createEvidenceRecord({
     id: evidenceId,
@@ -800,7 +798,7 @@ export function buildCandidateEvidence(
     agentId: scope.agentId,
     sessionId: scope.sessionId,
     kind: "conversation_excerpt",
-    excerpt: buildEvidenceExcerpt(candidate, sourceMessages),
+    excerpt: buildEvidenceExcerpt(evidenceText ?? sourceMessages[0]?.content ?? candidate.content),
     source: createMemorySource({
       method: candidate.explicitness,
       extractedAt: timestamp,

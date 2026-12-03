@@ -8,6 +8,8 @@ import { buildFeedbackIdentityKey, isActiveMemoryLifecycle } from "../../domain/
 import type { SessionArchive } from "../../domain/evolutionRecords";
 import type { LanguageQueryAnalysis, LanguageService } from "../../language";
 import { FEEDBACK_RECALL_LIMIT } from "../budgets";
+import { computeBm25Scores } from "../bm25";
+import { isBareContinuation, workspaceFeedbackTerms } from "../../language/workspaceFeedback";
 import type { RecallCandidateTrace } from "../engine";
 import type { RetrievalProfile, RoutingDecision } from "../router";
 import {
@@ -27,6 +29,40 @@ import {
   markSelectedTrace,
   preferenceSearchText,
 } from "./selectionContext";
+
+const FEEDBACK_TOPIC_OVERLAP = 0.15;
+
+/** Keep ordinary lexical ties stable. For a weak match, a phrase specific to
+ * one rule can identify the author's topic within a much longer pasted scene. */
+export function rankWorkspaceFeedback(records: FeedbackMemory[], query: string, language: LanguageService, locale: string) {
+  const byOverlap = records.map((r) => ({ record: r, score: language.tokenOverlap(r.rule, query, locale, { excludeStopwords: true }) }))
+    .sort((a, b) => b.score - a.score || a.record.id.localeCompare(b.record.id));
+  const ranked = byOverlap.map((r) => r.record);
+  const first = byOverlap[0];
+  if (!first || isBareContinuation(query)) return { ranked };
+  if (first.score >= FEEDBACK_TOPIC_OVERLAP && first.score > (byOverlap[1]?.score ?? 0)) return { ranked, focusId: first.record.id };
+
+  const tokens = new Map<string, string[]>();
+  const tokenize = (text: string) => {
+    const existing = tokens.get(text);
+    if (existing) return existing;
+    const result = workspaceFeedbackTerms(text, language, locale);
+    tokens.set(text, result);
+    return result;
+  };
+  const scores = computeBm25Scores(query, records.map((r) => ({ id: r.id, text: r.rule })), { tokenize });
+  const matches = [...scores].sort((a, b) => b[1] - a[1]);
+  const best = matches[0];
+  if (!best || best[1] === matches[1]?.[1]) return { ranked };
+  const chosen = records.find((r) => r.id === best[0])!;
+  const exclusive = new Set(tokenize(chosen.rule));
+  const others = ranked.filter((r) => r !== chosen);
+  for (const record of others) {
+    for (const term of tokenize(record.rule)) exclusive.delete(term);
+  }
+  if (!tokenize(query).some((term) => exclusive.has(term))) return { ranked };
+  return { ranked: [chosen, ...others], focusId: chosen.id };
+}
 
 function selectMatchingFeedback(
   feedback: FeedbackMemory[],
@@ -114,7 +150,7 @@ export function selectFeedbackForQuery(
         excludeStopwords: true,
       });
 
-      return Math.max(fullOverlap, ruleOverlap) >= 0.15;
+      return Math.max(fullOverlap, ruleOverlap) >= FEEDBACK_TOPIC_OVERLAP;
     },
   );
 }
@@ -131,6 +167,17 @@ export function selectPreferencesForQuery(
   const active = sortPreferences(
     preferences.filter((preference) => (preference.lifecycle ?? "active") === "active"),
   );
+
+  if (queryAnalysis.preferenceTopic) {
+    const topicTokens = language.tokenize(queryAnalysis.preferenceTopic, queryLocale, { excludeStopwords: true });
+    if (topicTokens.length > 0) {
+      const matching = active.filter((preference) => {
+        const tokens = new Set(language.tokenize(String(preference.value), queryLocale));
+        return topicTokens.every((token) => tokens.has(token));
+      });
+      if (matching.length > 0) return matching.slice(0, PREFERENCE_RECALL_LIMIT);
+    }
+  }
 
   if (
     queryAnalysis.answerComposition ||

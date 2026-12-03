@@ -336,6 +336,7 @@ describe("runtime-kit", () => {
         return createRecallResult();
       },
       async buildContext(input) {
+        expect(input.stableFactOrder).toBeUndefined();
         calls.push(`build:${input.maxTokens}`);
         return {
           output: "system_prompt_fragment",
@@ -361,6 +362,17 @@ describe("runtime-kit", () => {
       contextMode: "fragment",
     });
     expect(calls).toEqual(["recall:What should I remember?", "build:80"]);
+  });
+
+  it("requests stable fact presentation only for hosts that select it", async () => {
+    const memory = createMemoryStub({
+      async buildContext(input) {
+        expect(input.stableFactOrder).toBe(true);
+        return { output: "system_prompt_fragment", content: "Fresh facts", estimatedTokens: 3, omittedSections: [] };
+      },
+    });
+    const kit = createGoodMemoryRuntimeKit({ memory, stableFactOrder: true });
+    expect((await kit.beforeModelCall({ scope, query: "Read the facts." })).context.content).toBe("Fresh facts");
   });
 
   it("forwards the turn reference time and timezone to fragment recall", async () => {

@@ -23,7 +23,7 @@ import {
   estimateTextTokens,
   truncateTextToEstimatedTokens,
 } from "../tokenEstimator";
-import { FEEDBACK_RECALL_LIMIT } from "./budgets";
+import { FEEDBACK_RECALL_LIMIT, WORKSPACE_FEEDBACK_LIMIT } from "./budgets";
 import type { RetrievalProfile, RoutingDecision } from "./router";
 
 const FACT_SUMMARY_LIMIT = 6;
@@ -365,6 +365,17 @@ function summarizeFacts(
   }
 
   return segments.join("\n");
+}
+
+// Budgeting and selection use relevance order. Only reorder whole structured entries
+// whose plain list matches the complete section that the renderer actually delivered.
+function stablePlainFactBody(body: string, facts: readonly FactMemory[]): string {
+  const active = facts
+    .filter((fact) => fact.lifecycle === "active")
+    .slice(0, FACT_SUMMARY_LIMIT);
+  if (active.length < 2 || active.some((fact) => fact.occurrence)) return body;
+  const entries = active.map(summarizeFactLine);
+  return entries.join("\n") === body ? entries.sort().join("\n") : body;
 }
 
 function summarizePreferences(preferences: PreferenceMemory[]): string | undefined {
@@ -1035,8 +1046,14 @@ export function renderMemoryPacket(
   output: "json" | "markdown" | "system_prompt_fragment" | "developer_prompt_fragment",
   maxTokens?: number,
   renderingProfileOverride?: RetrievalProfile,
-  options?: { contextFrame?: boolean; suppressDuplicateEvidence?: boolean },
-): { content: string; contextFrame?: true; estimatedTokens: number; omittedSections: string[] } {
+  options?: {
+    contextFrame?: boolean;
+    suppressDuplicateEvidence?: boolean;
+    stableFacts?: readonly FactMemory[];
+    priorityFeedback?: readonly FeedbackMemory[];
+    workspaceFeedbackFocusId?: string;
+  },
+): { content: string; contextFrame?: true; estimatedTokens: number; omittedSections: string[]; deliveredWorkspaceFeedbackIds?: string[] } {
   const labels = packet.renderLabels ?? buildRenderLabels(
     createLanguageService(),
     packet.locale,
@@ -1076,9 +1093,50 @@ export function renderMemoryPacket(
   const frame = isFragment && options?.contextFrame !== false
     ? labels.memory_context_frame
     : undefined;
+  let priorityRules: FeedbackMemory[] | undefined;
+  let workspaceSection: { title: string; body: string } | undefined;
+  if (isFragment && options?.priorityFeedback?.length) {
+    priorityRules = [];
+    const index = sections.findIndex((section) => section.key === "feedbackSummary");
+    if (index >= 0) {
+      const section = sections[index]!;
+      const title = output === "system_prompt_fragment" ? labels.user_memory_context : labels.developer_memory_notes;
+      const rules = priorityRules;
+      const confirmed = options.priorityFeedback.filter((r) => r.lifecycle === "active" &&
+        r.source.method === "explicit" && r.appliesTo === "workspace" &&
+        r.tags?.includes("workspace-feedback") && !isSteeringOnlyBehavioralPolicy(r));
+      const other = summarizeFeedback(options.priorityFeedback.filter((r) => !r.tags?.includes("workspace-feedback")));
+      if (other) sections[index] = { ...section, body: other };
+      else sections.splice(index, 1);
+      const workspaceTitle = "workspace-feedback";
+      const fits = (body: string) => {
+        const framed = [title, frame, `## ${workspaceTitle}\n${body}`].filter(Boolean).join("\n");
+        return !exceedsBudget(framed) && (!effectiveMaxTokens || estimateTextTokens(framed) <= effectiveMaxTokens);
+      };
+      const line = (r: FeedbackMemory) => `- ${r.rule}`;
+      for (const record of confirmed) {
+        if (!rules.some((r) => r.rule === record.rule) && fits([...rules, record].map(line).join("\n"))) rules.push(record);
+      }
+      if (rules.length) {
+        // Keep an identical fragment for small books. When the shortlist or token budget
+        // is exhausted, distinguish its strongest match without sacrificing another rule.
+        const crowded = confirmed.length >= WORKSPACE_FEEDBACK_LIMIT || rules.length < confirmed.length;
+        const focus = crowded && rules.find((r) => r.id === options.workspaceFeedbackFocusId);
+        rules.sort((a, b) => a.id.localeCompare(b.id));
+        let body = rules.map(line).join("\n");
+        if (focus) {
+          const marked = [`- [current-task] ${focus.rule}`, ...rules.filter((r) => r !== focus).map(line)].join("\n");
+          if (fits(marked)) body = marked;
+        }
+        const first = { ...section, title: workspaceTitle, body };
+        sections.unshift(first);
+        workspaceSection = first;
+      }
+    }
+  }
   const frameTokens = frame ? estimateTextTokens(frame) : 0;
   const { sections: kept, omittedSections } = trimSections(
-    sections.map(({ title, body }) => ({ title, body })),
+    sections,
     // Public zero retains its unbounded behavior. An exhausted allowance
     // after reserving the frame is instead a real zero for section trimming.
     effectiveMaxTokens
@@ -1203,7 +1261,7 @@ export function renderMemoryPacket(
       : labels.developer_memory_notes,
     ...frameLines,
   ].join("\n");
-  const fragment = [
+  let fragment = [
     heading,
     ...kept.map(renderFragmentSection),
   ].join("\n");
@@ -1221,10 +1279,25 @@ export function renderMemoryPacket(
   // prefix. Track its actual position, not a text match that a note could
   // imitate. Partially delivered bodies retain the existing kept semantics.
   const deliveredOmissions = [...omittedSections];
+  const stableFacts = options?.stableFacts;
+  const factSection = stableFacts && sections.find((section) => section.key === "factSummary");
   let sectionOffset = heading.length + 1;
   for (const section of kept) {
     const rendered = renderFragmentSection(section);
     const bodyOffset = sectionOffset + section.title.length + 2;
+    // trimSections keeps the original object only for whole sections. Check the
+    // final clip too. A permutation preserves both byte length and token estimate.
+    if (
+      stableFacts && section === factSection &&
+      sectionOffset + rendered.length <= clippedFragment.length
+    ) {
+      const body = stablePlainFactBody(section.body, stableFacts);
+      if (body !== section.body) {
+        fragment = fragment.slice(0, sectionOffset) +
+          renderFragmentSection({ ...section, body }) +
+          fragment.slice(sectionOffset + rendered.length);
+      }
+    }
     if (!clippedFragment.slice(bodyOffset, sectionOffset + rendered.length).trim()) {
       deliveredOmissions.push(section.title);
     }
@@ -1246,5 +1319,10 @@ export function renderMemoryPacket(
       : {}),
     estimatedTokens: estimateTextTokens(content),
     omittedSections: deliveredOmissions,
+    ...(priorityRules && {
+      deliveredWorkspaceFeedbackIds: workspaceSection && kept[0] === workspaceSection &&
+        content.startsWith(heading + "\n" + renderFragmentSection(workspaceSection))
+        ? priorityRules.map((r) => r.id) : [],
+    }),
   };
 }

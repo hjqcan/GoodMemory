@@ -16,7 +16,6 @@ import type {
   RecallCandidateTrace,
   RecallHit,
 } from "./engine";
-import { FEEDBACK_RECALL_LIMIT } from "./budgets";
 import type { RoutingDecision } from "./router";
 
 export interface EvidenceLinkIndex {
@@ -204,6 +203,7 @@ export function buildHits(input: {
   notes?: NoteMemory[];
   facts: FactMemory[];
   feedback: FeedbackMemory[];
+  includeWorkspaceFeedback?: boolean;
   archives: SessionArchive[];
   evidence: EvidenceRecord[];
   episodes: EpisodeMemory[];
@@ -221,7 +221,9 @@ export function buildHits(input: {
 }): RecallHit[] {
   const hits: RecallHit[] = [];
 
-  for (const source of input.routingDecision.sourcePriorities) {
+  const priorities = input.routingDecision.sourcePriorities;
+  const addStanding = input.includeWorkspaceFeedback && !priorities.includes("feedback");
+  for (const source of addStanding ? [...priorities, "feedback"] : priorities) {
     if (source === "profile") {
       if (input.profile) {
         hits.push({
@@ -279,7 +281,9 @@ export function buildHits(input: {
     }
 
     if (source === "feedback") {
-      for (const feedback of input.feedback.slice(0, FEEDBACK_RECALL_LIMIT)) {
+      // Selection already bounded this lane. Some standing rules bypass lexical routing.
+      for (const feedback of input.feedback) {
+        if (addStanding && !feedback.tags?.includes("workspace-feedback")) continue;
         hits.push({
           id: feedback.id,
           type: "feedback",

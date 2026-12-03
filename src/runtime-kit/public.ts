@@ -61,6 +61,7 @@ import {
 } from "../progressive/recall";
 import { estimateTextTokens } from "../tokenEstimator";
 import type { LanguageService } from "../language";
+import { isBareContinuation } from "../language/workspaceFeedback";
 import { redactSensitiveCredentialText } from "../language/sensitive";
 
 function assertRuntimeKitTemporalContext(input: {
@@ -111,6 +112,20 @@ function findLatestUserMessage(
 
 function extractTextFromMessages(messages: readonly RuntimeKitMessage[]): string | null {
   return normalizeText(findLatestUserMessage(messages)?.content);
+}
+
+function previousWorkspaceTopic(input: RuntimeKitBeforeModelCallInput, query: string): string | undefined {
+  if (!input.scope.sessionId || !input.messages || !isBareContinuation(query)) return;
+  const latest = input.messages.at(-1);
+  if (latest?.role !== "user" || latest.content.trim() !== query) return;
+  const reference = input.referenceTime ? Date.parse(input.referenceTime) : Date.now();
+  for (let i = input.messages.length - 2; i >= 0; i--) {
+    const message = input.messages[i]!;
+    if (message.role !== "user") continue;
+    if (message.observedAt && !(Date.parse(message.observedAt) <= reference)) continue;
+    const text = message.content.trim();
+    if (text && !isBareContinuation(text)) return text.length <= 1200 ? text : text.slice(0, 599) + "\n" + text.slice(-600);
+  }
 }
 
 function clipText(value: string, maxChars: number): string {
@@ -192,19 +207,21 @@ function shouldDurableWrite(input: RuntimeKitWritebackInput | undefined): boolea
 
 function toRememberInput(input: {
   assistantObservedAt?: string;
-  assistantText: string;
+  assistantText: string | null;
   assistantTimezone?: string;
   locale?: string;
   referenceTime?: string;
   scope: RememberInput["scope"];
   timezone?: string;
   userMessage: RuntimeKitMessage;
+  userRequest?: RuntimeKitWritebackInput["userRequest"];
+  workspaceFeedbackExcerpt?: string;
 }): RememberInput {
   const userObservedAt = input.userMessage.observedAt ?? input.referenceTime;
   const userTimezone = input.userMessage.timezone ?? input.timezone;
   const assistantObservedAt = input.assistantObservedAt ?? input.referenceTime;
   const assistantTimezone = input.assistantTimezone ?? input.timezone;
-  return {
+  const request: RememberInput = {
     scope: input.scope,
     locale: input.locale,
     ...(input.timezone !== undefined ? { timezone: input.timezone } : {}),
@@ -216,26 +233,28 @@ function toRememberInput(input: {
         ...(userObservedAt !== undefined ? { observedAt: userObservedAt } : {}),
         ...(userTimezone !== undefined ? { timezone: userTimezone } : {}),
       },
-      {
-        role: "assistant",
-        content: input.assistantText,
-        ...(assistantObservedAt !== undefined
-          ? { observedAt: assistantObservedAt }
-          : {}),
-        ...(assistantTimezone !== undefined
-          ? { timezone: assistantTimezone }
-          : {}),
-      },
-    ],
-    annotations: [
-      {
-        messageIndex: 1,
-        remember: "always",
-        confirmed: true,
-        reason: "runtime-kit selective writeback approved by host annotation and policy",
-      },
     ],
   };
+  if (input.userRequest === "workspace-feedback") {
+    request.extractionStrategy = "rules-only";
+    request.annotations = [{
+      messageIndex: 0, remember: "always", confirmed: true, kindHint: "feedback",
+      wholeMessage: true, metadataPatch: { feedbackKind: "do", appliesTo: "workspace", tags: ["workspace-feedback"] },
+      ...(input.workspaceFeedbackExcerpt && { sourceExcerpt: input.workspaceFeedbackExcerpt }),
+      reason: "User explicitly requested a standing instruction for this workspace.",
+    }];
+  } else if (!input.userRequest && input.assistantText) {
+    request.messages.push({
+      role: "assistant", content: input.assistantText,
+      ...(assistantObservedAt !== undefined ? { observedAt: assistantObservedAt } : {}),
+      ...(assistantTimezone !== undefined ? { timezone: assistantTimezone } : {}),
+    });
+    request.annotations = [{
+      messageIndex: 1, remember: "always", confirmed: true,
+      reason: "runtime-kit selective writeback approved by host annotation and policy",
+    }];
+  }
+  return request;
 }
 
 function createEmptyContext(mode: RuntimeKitContextMode): RuntimeKitMemoryContext {
@@ -255,6 +274,7 @@ function toFragmentContext(input: {
     content: input.builtContext.content,
     estimatedTokens: input.builtContext.estimatedTokens,
     omittedSections: [...input.builtContext.omittedSections],
+    ...(input.builtContext.deliveredWorkspaceFeedbackIds && { deliveredWorkspaceFeedbackIds: input.builtContext.deliveredWorkspaceFeedbackIds }),
   };
 }
 
@@ -435,8 +455,11 @@ export function createGoodMemoryRuntimeKit(
     context: RuntimeKitMemoryContext;
     recall: RecallResult;
   }> {
+    const previousTopic = input.includeWorkspaceFeedback ? previousWorkspaceTopic(callInput, query) : undefined;
     const recall = await input.memory.recall({
       scope: callInput.scope,
+      ...(input.includeWorkspaceFeedback && { includeWorkspaceFeedback: true }),
+      ...(previousTopic && { workspaceFeedbackQuery: previousTopic }),
       query,
       locale: callInput.locale,
       retrievalProfile: callInput.retrievalProfile,
@@ -445,14 +468,20 @@ export function createGoodMemoryRuntimeKit(
       timezone: callInput.timezone,
       ...(input.evidenceLedgerFormat ? { includeEvidence: true } : {}),
     });
+    const standing = input.includeWorkspaceFeedback && recall.feedback?.some((r) => r.tags?.includes("workspace-feedback"));
     const builtContext = await input.memory.buildContext({
       recall,
       output: "system_prompt_fragment",
-      maxTokens: callInput.maxMemoryTokens ?? defaultMaxMemoryTokens,
+      maxTokens: callInput.maxMemoryTokens ?? (standing && input.defaultMaxMemoryTokens === undefined ? 512 : defaultMaxMemoryTokens),
+      ...(standing && { prioritizeWorkspaceFeedback: true }),
+      ...(input.stableFactOrder ? { stableFactOrder: true } : {}),
       ...(input.evidenceLedgerFormat
         ? { evidenceLedgerFormat: input.evidenceLedgerFormat }
         : {}),
     });
+    // The bounded workspace fragment already contains the user's standing instructions.
+    // Do not replace it with or append learned exemplars from an unbudgeted export.
+    if (standing) return { context: toFragmentContext({ builtContext }), recall };
     const rawCarryover = await (async (): Promise<
       RawCarryoverResolution | undefined
     > => {
@@ -523,6 +552,7 @@ export function createGoodMemoryRuntimeKit(
   }
 
   return {
+    ...(input.includeWorkspaceFeedback && { needsWorkspaceFeedbackTopic: isBareContinuation }),
     async sessionStart(
       callInput: RuntimeKitSessionStartInput,
     ): Promise<RuntimeKitSessionResult> {
@@ -675,7 +705,11 @@ export function createGoodMemoryRuntimeKit(
         boundedJobs.push(createBoundedJob(preview));
       } else if (
         shouldDurableWrite(writeback) &&
-        assistantText &&
+        (assistantText || writeback.userRequest) &&
+        (writeback.userRequest !== "workspace-feedback" || callInput.scope.workspaceId?.trim()) &&
+        (writeback.workspaceFeedbackExcerpt === undefined ||
+          (writeback.userRequest === "workspace-feedback" && writeback.workspaceFeedbackExcerpt.trim() &&
+            userText?.includes(writeback.workspaceFeedbackExcerpt))) &&
         userMessage
       ) {
         rememberResult = await input.memory.remember(toRememberInput({
@@ -684,6 +718,8 @@ export function createGoodMemoryRuntimeKit(
           referenceTime,
           timezone,
           userMessage,
+          userRequest: writeback.userRequest,
+          ...(writeback.workspaceFeedbackExcerpt && { workspaceFeedbackExcerpt: writeback.workspaceFeedbackExcerpt }),
           assistantText,
           assistantObservedAt: callInput.assistantObservedAt,
           assistantTimezone: callInput.assistantTimezone,
@@ -706,6 +742,14 @@ export function createGoodMemoryRuntimeKit(
         candidates,
         events: [event],
         ...(rememberResult ? { rememberResult } : {}),
+        ...(writeback.userRequest && {
+          requestSatisfied: writeback.userRequest === "workspace-feedback"
+            ? Boolean(rememberResult?.events.some((event) =>
+                event.memoryType === "feedback" && event.outcome !== "rejected" &&
+                event.memoryId && event.annotation?.kindHint === "feedback" && event.annotation.confirmed
+              ))
+            : (rememberResult?.accepted ?? 0) > 0,
+        }),
         trace: {
           candidateCount: candidates.length,
           rawTranscriptPersisted: false,

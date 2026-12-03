@@ -105,7 +105,6 @@ import type {
 import {
   clipText,
   compareStrings,
-  createDiagnosticMemory,
   describeStorageDisplayValue,
   flagEnabled,
   formatCountBreakdown,

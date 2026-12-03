@@ -20,6 +20,7 @@ import {
   createDeterministicIdGenerator,
 } from "../../src/testing/utils";
 import { createFakeEmbeddingAdapter } from "../../src/testing/fakes";
+import { createLLMMemoryExtractor } from "../../src/provider/memory-extractor";
 import {
   createLanguageService,
   createNeutralLanguagePack,
@@ -784,6 +785,41 @@ describe("remember engine", () => {
     expect(
       duplicateResult.events.some((event) => event.reason === "duplicate_fact"),
     ).toBe(true);
+  });
+
+  it.each([
+    [429, "application/json", '{"error":{"code":"private-provider-detail","message":"private-provider-detail"}}', null],
+    [429, "application/json", "private-provider-detail", null],
+    [429, "text/plain", "private-provider-detail", null],
+    [400, "application/json", '{"error":{"code":"model_not_found","message":"private-provider-detail"}}', "model_not_found"],
+    [429, "application/json", '{"error":{"type":"rate_limit_error","message":"private-provider-detail"}}', "rate_limit_exceeded"],
+    [429, "application/json", '{"error":{"type":"rate_limit_error","code":"insufficient_quota"}}', "insufficient_quota"],
+  ] as const)("returns the assisted extractor HTTP status without the response body (%s %s)", async (status, type, body, reason) => {
+    const log = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const { engine } = createEngine({
+        assistedExtractor: createLLMMemoryExtractor({
+          model: { provider: "openai", baseURL: "https://fixture.invalid/v1", model: "fixture", apiKey: "fixture" },
+          dependencies: {
+            retryOptions: { retryLimit: 1 },
+            fetch: async () => new Response(body, { status, headers: { "content-type": type } }),
+          },
+        }),
+      });
+      const result = await engine.remember({
+        scope: { userId: "reader" },
+        extractionStrategy: "llm-assisted",
+        messages: [{ role: "user", content: "Remember that I prefer brief answers." }],
+      });
+      expect(result.outcome).toBe("failed");
+      expect(result.warnings).toContain("assisted_extraction_failed");
+      expect(result.warnings).toContain(`assisted_extraction_http_${status}`);
+      const causes = result.warnings?.filter(code => code.startsWith("assisted_extraction_provider_"));
+      expect(causes).toEqual(reason ? [`assisted_extraction_provider_${reason}`] : []);
+      expect(JSON.stringify([result.warnings, log.mock.calls])).not.toContain("private-provider-detail");
+    } finally {
+      log.mockRestore();
+    }
   });
 
   it("falls back to rules-only extraction when llm-assisted extraction fails", async () => {

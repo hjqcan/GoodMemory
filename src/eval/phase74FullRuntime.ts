@@ -35,7 +35,10 @@ import { serializeSQLiteDatabase } from "../storage/sqlite";
 import type { GeneralizedFusionChannel } from "../recall/generalizedFusion";
 import { createLexicalCoverageReranker } from "../recall/reranker";
 import type { EvidenceLedgerFormat } from "./evidenceLedgerFormats";
-import { restorePhase74IngestionSnapshot } from "./phase74IngestionRetirement";
+import {
+  findSqliteSidecar,
+  restorePhase74IngestionSnapshot,
+} from "./phase74IngestionRetirement";
 import {
   appendPhase74ModelUsageEventSync,
   appendPhase74ModelUsageIntentSync,
@@ -679,6 +682,20 @@ export function assertPhase74RecallProviderIntegrity(input: {
   }
 }
 
+// A completed ingestion has no further writes, but its last connection may
+// still hold committed pages in the WAL until it closes.
+async function serializeCompletedIngestion(path: string): Promise<Uint8Array> {
+  if (await findSqliteSidecar(path)) {
+    try {
+      return serializeSQLiteDatabase(path);
+    } catch (error) {
+      if (await findSqliteSidecar(path)) throw error;
+      // The final connection checkpointed and removed the sidecars during open.
+    }
+  }
+  return serializeSQLiteDatabase(path, "immutable");
+}
+
 export function createPhase74FullRetrievalRuntime(input: {
   datasetSha256: string;
   evidenceLedgerFormats?: readonly EvidenceLedgerFormat[];
@@ -855,8 +872,11 @@ export function createPhase74FullRetrievalRuntime(input: {
       await mkdir(queryRoot, { recursive: true });
       const queryDirectory = await mkdtemp(join(queryRoot, "query-"));
       const sqlitePath = join(queryDirectory, "memory.sqlite");
-      await writeFile(sqlitePath, serializeSQLiteDatabase(ingested.sqlitePath));
       try {
+        await writeFile(
+          sqlitePath,
+          await serializeCompletedIngestion(ingested.sqlitePath),
+        );
         const sink = createAttributedModelUsageSink({
           branch: phase74ExecutionBranch(stage, arm),
           caseId: testCase.caseId,

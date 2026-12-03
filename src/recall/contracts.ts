@@ -54,6 +54,8 @@ import type {
 } from "./router";
 
 export interface RecallInput {
+  includeWorkspaceFeedback?: boolean;
+  workspaceFeedbackQuery?: string;
   scope: MemoryScope;
   query: string;
   retrievalProfile?: RetrievalProfile;
@@ -143,6 +145,7 @@ export interface RecallResult {
   journal: SessionJournal | null;
   packet: MemoryPacket;
   metadata: {
+    workspaceFeedbackFocusId?: string;
     assistantInfluence?: RecallAssistantInfluence;
     routingDecision: RoutingDecision;
     tokenCount: number;

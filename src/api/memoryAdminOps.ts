@@ -4,7 +4,8 @@
 // functions that take their dependencies explicitly; GoodMemoryImpl delegates
 // to them. Keeps the composition root focused on wiring rather than
 // per-operation orchestration.
-import type { ArtifactSpillRecord } from "../domain/records";
+import type { ArtifactSpillRecord, FactMemory, FeedbackMemory, PreferenceMemory } from "../domain/records";
+import { isSameDurableScope } from "../domain/scope";
 import {
   EVIDENCE_COLLECTION,
   SOURCE_MESSAGES_COLLECTION,
@@ -63,7 +64,47 @@ import type {
   ExportMemoryInput,
   ExportMemoryResult,
   ForgetInput,
+  SetMemoryActiveInput,
 } from "./contracts";
+
+export const FORGETTABLE_COLLECTIONS = [
+  "facts",
+  "feedback",
+  "profiles",
+  "preferences",
+  "references",
+  "notes",
+  "episodes",
+  SESSION_ARCHIVES_COLLECTION,
+  EVIDENCE_COLLECTION,
+  EXPERIENCES_COLLECTION,
+  LEARNING_PROPOSALS_COLLECTION,
+  PROMOTION_RECORDS_COLLECTION,
+] as const;
+
+export async function setMemoryActiveOperation(store: DocumentStore, input: SetMemoryActiveInput): Promise<boolean> {
+  const collection = { preference: "preferences", feedback: "feedback", fact: "facts" }[input.memoryType];
+  if (!collection || !store.writeBatchIfUnchanged) return false;
+  const record = await store.get<FactMemory | FeedbackMemory | PreferenceMemory>(collection, input.memoryId);
+  if (!record || !isSameDurableScope(record, input.scope) ||
+    (input.scope.sessionId !== undefined && input.scope.sessionId !== record.sessionId) ||
+    record.lifecycle === "superseded" || record.supersededBy) return false;
+  const marker = "manually-archived";
+  const archived = record.tags?.includes(marker) === true;
+  const active = (record.lifecycle ?? "active") === "active" && !("isActive" in record && record.isActive === false);
+  if (active === input.active) return active || archived;
+  if ((!active && !archived) || (input.expectedUpdatedAt && input.expectedUpdatedAt !== record.updatedAt)) return false;
+  const tags = (record.tags ?? []).filter((t) => t !== marker && t !== "manually-restored");
+  tags.push(input.active ? "manually-restored" : marker);
+  return store.writeBatchIfUnchanged({
+    expected: { collection, id: record.id, document: record },
+    set: [{ collection, id: record.id, document: {
+      ...record, tags, lifecycle: input.active ? "active" : "inactive",
+      ...(input.memoryType === "fact" && { isActive: input.active }),
+      updatedAt: new Date().toISOString(),
+    } }],
+  });
+}
 
 export type ScopeBoundRecord = {
   id?: string;

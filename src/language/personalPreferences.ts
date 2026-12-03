@@ -28,23 +28,24 @@ export function parsePersonalPreferenceStatements(text: string): PersonalPrefere
   const source = speakerAttributedText(text);
   const found: PersonalPreferenceStatement[] = [];
   const patterns = [
-    /\bi\s+(?:(no\s+longer|do\s+not|don't)\s+|(now|currently|also|still)\s+)?prefer\s+(.+?)(?=\s*(?:[,;]?\s+(?:and|but)\s+i\b|[.!?;\n]|$))/giu,
-    /我(?:(不再|不)\s*|((?:(?:现在|現在|目前|也|更|比较|比較|仍然)\s*)+))?(?:喜欢|喜歡|偏好)\s*([^，。！？；,\n]+)/gu,
+    /\bi\s+(?:(?<withdrawn>no\s+longer|do\s+not|don't)\s+|(?<modifier>now|currently|also|still)\s+)?prefer\s+(?<body>.+?)(?=\s*(?:[,;]?\s+(?:and|but)\s+i\b|[.!?;\n]|$))/giu,
+    /我(?<activity>(?:写作|寫作|写文|寫文|写书|寫書|改稿|审稿|審稿|校稿|阅读|閱讀)[时時])?(?:(?<withdrawn>不再|不)\s*|(?<modifier>(?:(?:现在|現在|目前|也|更|比较|比較|仍然)\s*)+))?(?:喜欢|喜歡|偏好)\s*(?<body>[^，。！？；,\n]+)/gu,
   ];
   for (const pattern of patterns) {
     for (const match of source.matchAll(pattern)) {
-      const body = match[3]?.trim();
+      const body = match.groups?.body?.trim();
       if (!body || !/[\p{L}\p{N}\p{Extended_Pictographic}]/u.test(body)) continue;
-      const polarity = match[1] ? "withdrawn" : "positive";
+      const polarity = match.groups?.withdrawn ? "withdrawn" : "positive";
       const raw = match[0].trim();
-      const value = polarity === "withdrawn" ? raw : body;
+      const activity = match.groups?.activity;
+      const value = polarity === "withdrawn" || activity ? raw : body;
       const parsedTarget = target(body);
       const clausePrefix = source.slice(0, match.index!).split(/[.!?;\n]/u).at(-1) ?? "";
       const prefixContext = /^\s*((?:for|in|during|when)\s+[^,;.!?]+),\s*$/iu.exec(clausePrefix)?.[1];
-      const context = parsedTarget.context ?? prefixContext ?? null;
+      const context = activity ?? parsedTarget.context ?? prefixContext ?? null;
       found.push({ value, raw, object: parsedTarget.object, context, polarity,
-        explicitUpdate: /\bnow\b|现在|現在/u.test(match[2] ?? ""),
-        additive: /\balso\b|也/u.test(match[2] ?? ""),
+        explicitUpdate: /\bnow\b|现在|現在/u.test(match.groups?.modifier ?? ""),
+        additive: /\balso\b|也/u.test(match.groups?.modifier ?? ""),
         start: match.index!, end: match.index! + match[0].length,
         renderedValue: polarity === "positive" && parsedTarget.context === null && prefixContext
           ? `${body} ${prefixContext[0]!.toLowerCase()}${prefixContext.slice(1)}` : value,

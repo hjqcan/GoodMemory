@@ -1,9 +1,9 @@
 import { describe, expect, it } from "bun:test";
 import { Database } from "bun:sqlite";
-import { access, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createSQLiteDocumentStore } from "../../src/storage/sqlite";
+import { createSQLiteDocumentStore, serializeSQLiteDatabase } from "../../src/storage/sqlite";
 
 async function withDirectory(run: (directory: string) => Promise<void>): Promise<void> {
   const directory = await mkdtemp(join(tmpdir(), "gm-sqlite-init-"));
@@ -127,6 +127,42 @@ describe("SQLite cold initialization", () => {
       }
       expect((failure as { code?: string } | undefined)?.code).toBe("SQLITE_NOTADB");
       expect(await readFile(path)).toEqual(before);
+    });
+  });
+
+  it("replays committed WAL pages from a standalone read-only snapshot", async () => {
+    await withDirectory(async (directory) => {
+      const path = join(directory, "source.sqlite");
+      const destination = join(directory, "replay");
+      await mkdir(destination);
+      const writer = new Database(path);
+      try {
+        writer.exec("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;");
+        writer.exec("CREATE TABLE notes(value TEXT); PRAGMA wal_checkpoint(TRUNCATE);");
+        writer.exec("INSERT INTO notes VALUES ('committed')");
+        writer.exec("BEGIN IMMEDIATE; INSERT INTO notes VALUES ('pending')");
+        const main = await readFile(path);
+        const wal = await readFile(path + "-wal");
+
+        const copy = join(destination, "memory.sqlite");
+        await writeFile(copy, serializeSQLiteDatabase(path), { mode: 0o444 });
+        const reader = new Database(copy, { readonly: true });
+        try {
+          expect(reader.query("SELECT value FROM notes").all()).toEqual([{ value: "committed" }]);
+          expect(reader.query("PRAGMA journal_mode").get()).toEqual({ journal_mode: "delete" });
+          expect(reader.query("PRAGMA integrity_check").get()).toEqual({ integrity_check: "ok" });
+          expect(() => reader.exec("DELETE FROM notes")).toThrow(/readonly/i);
+        } finally {
+          reader.close();
+        }
+        expect(await readdir(destination)).toEqual(["memory.sqlite"]);
+        expect(await readFile(path)).toEqual(main);
+        expect(await readFile(path + "-wal")).toEqual(wal);
+        expect(writer.inTransaction).toBe(true);
+      } finally {
+        if (writer.inTransaction) writer.exec("ROLLBACK");
+        writer.close();
+      }
     });
   });
 

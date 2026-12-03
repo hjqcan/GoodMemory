@@ -51,6 +51,8 @@ export interface LanguageQueryAnalysis {
   factConfirmation: boolean;
   focus: boolean;
   guidanceSeeking: boolean;
+  /** Literal topic explicitly requested from the speaker's own preferences. */
+  preferenceTopic?: string;
   history: boolean;
   openLoop: boolean;
   procedural: boolean;

@@ -39,7 +39,8 @@ import {
   writeFile,
 } from "./cli.test-support";
 import type { JudgedEvalCase } from "./cli.test-support";
-import { readdir } from "node:fs/promises";
+import { Database } from "bun:sqlite";
+import { copyFile, readdir } from "node:fs/promises";
 
 describe("goodmemory cli root commands", () => {
   it("uses a non-mutating postgres probe for read-only auto storage", async () => {
@@ -329,6 +330,67 @@ describe("goodmemory cli root commands", () => {
       expect(result.exitCode).toBe(0);
       expect(hasSQLiteTable(sqlitePath, "vectors")).toBe(false);
     } finally {
+      await workspace.cleanup();
+    }
+  });
+
+  it("inspects a restored single-file WAL database and still sees committed live WAL facts", async () => {
+    const workspace = await createTempWorkspace("goodmemory-inspect-restored");
+    const dir = join(workspace.root, "旧稿 #100%");
+    const live = join(workspace.root, "live.sqlite");
+    const backup = join(dir, "雾港.sqlite");
+    await mkdir(dir);
+    const inspect = (path: string) => runCLI([
+      "inspect", "--user-id", "cli-user", "--workspace-id", "workspace-a",
+      "--storage-provider", "sqlite", "--storage-url", path, "--json",
+    ]);
+    try {
+      await seedSQLiteMemory(live);
+      const writer = new Database(live);
+      try {
+        expect(writer.query("PRAGMA wal_checkpoint(TRUNCATE)").get()).toMatchObject({ busy: 0 });
+        await copyFile(live, backup);
+        const original = await readFile(backup);
+        expect([...original.subarray(18, 20)]).toEqual([2, 2]);
+        await chmod(backup, 0o444);
+        await chmod(dir, 0o555);
+        const restored = await inspect(backup);
+        expect(restored.stderr).toBe("");
+        expect(restored.exitCode).toBe(0);
+        const result = JSON.parse(restored.stdout);
+        expect(result.storage.location).toBe(backup);
+        expect(result.topRecords.facts).toContainEqual(expect.objectContaining({
+          content: "The current blocker is vendor approval for release quality program.",
+        }));
+        const flags = ["--user-id", "cli-user", "--workspace-id", "workspace-a",
+          "--storage-provider", "sqlite", "--storage-url", backup, "--json"];
+        const stats = await runCLI(["stats", ...flags]);
+        expect(stats.exitCode).toBe(0);
+        expect(JSON.parse(stats.stdout).storage.location).toBe(backup);
+        const trace = await runCLI(["trace", "--query", "vendor approval", ...flags]);
+        expect(trace.exitCode).toBe(0);
+        expect(trace.stdout).toContain("fact-blocker");
+        const output = join(workspace.root, "export");
+        expect((await runCLI(["export-memory", "--output", output, ...flags])).exitCode).toBe(0);
+        expect(await readFile(join(output, "memory-export.json"), "utf8")).toContain("fact-blocker");
+        expect((await readFile(backup)).equals(original)).toBe(true);
+        expect(await readdir(dir)).toEqual(["雾港.sqlite"]);
+
+        const facts = createSQLiteDocumentStore(live);
+        const fact = await facts.get<{ id: string; content: string }>("facts", "fact-blocker");
+        expect(fact).not.toBeNull();
+        await facts.set("facts", "fact-blocker", { ...fact!, content: "Latest committed chapter" });
+        writer.exec("BEGIN IMMEDIATE; DELETE FROM documents WHERE collection = 'facts'");
+        const active = await inspect(live);
+        expect(active.exitCode).toBe(0);
+        expect(active.stdout).toContain("Latest committed chapter");
+        expect(writer.inTransaction).toBe(true);
+      } finally {
+        if (writer.inTransaction) writer.exec("ROLLBACK");
+        writer.close();
+      }
+    } finally {
+      await chmod(dir, 0o755);
       await workspace.cleanup();
     }
   });

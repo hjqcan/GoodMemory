@@ -357,16 +357,18 @@ export function maybeBuildEpisode(
   const candidateHighlights = dedupeNonEmpty(
     candidates.map((candidate) => describeEpisodeCandidate(candidate)),
   ).slice(0, 2);
+  if (candidateHighlights.length === 0 || assistantContinuityMessages.length === 0) {
+    return null;
+  }
   const followThroughHighlights = selectFollowThroughHighlights(
     assistantContinuityMessages,
     candidates,
     language,
     context,
   );
-  const hasAssistantContribution =
-    assistantContinuityMessages.length > 0 || followThroughHighlights.length > 0;
-
-  if (candidateHighlights.length === 0 || !hasAssistantContribution) {
+  // A generic continuity label adds nothing to a single stored highlight.
+  // Multiple distinct topics can still justify a conversation-level summary.
+  if (candidateHighlights.length === 1 && followThroughHighlights.length === 0) {
     return null;
   }
 

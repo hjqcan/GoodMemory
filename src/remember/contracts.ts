@@ -83,7 +83,10 @@ export interface RememberResult {
   // ReviseMemoryResult.warnings convention. Codes: "no_durable_facts_extracted"
   // (a batch produced zero durable memories — extraction may be misconfigured)
   // and "assisted_extraction_failed" (the LLM extractor threw and the run
-  // silently fell back to rules-only).
+  // fell back to rules-only). An HTTP failure also supplies
+  // "assisted_extraction_http_<status>" and, when explicitly reported, a
+  // bounded provider cause (model_not_found, insufficient_quota, rate_limit_exceeded)
+  // prefixed with "assisted_extraction_provider_".
   warnings?: string[];
   metadata?: {
     locale: string;

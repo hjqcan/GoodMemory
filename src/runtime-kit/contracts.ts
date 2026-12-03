@@ -58,6 +58,7 @@ export interface RuntimeKitMessage {
 }
 
 export interface RuntimeKitMemoryContext {
+  deliveredWorkspaceFeedbackIds?: string[];
   content: string;
   estimatedTokens: number;
   mode: RuntimeKitContextMode;
@@ -89,6 +90,9 @@ export interface RuntimeKitBeforeModelCallResult {
 }
 
 export interface RuntimeKitWritebackInput {
+  /** Explicit request from the author of the current user message, within this scope. */
+  userRequest?: "remember" | "workspace-feedback";
+  workspaceFeedbackExcerpt?: string;
   annotation?: RuntimeKitWritebackAnnotation;
   mode?: RuntimeKitWritebackMode;
   policy?: RuntimeKitWritebackPolicy;
@@ -129,6 +133,8 @@ export interface RuntimeKitAfterModelCallInput {
 }
 
 export interface RuntimeKitAfterModelCallResult {
+  /** Confirmed by the durable write, including a merge into an existing rule. */
+  requestSatisfied?: boolean;
   boundedJobs: RuntimeKitBoundedJob[];
   candidates: RuntimeKitWritebackCandidate[];
   events: RuntimeKitEvent[];
@@ -175,8 +181,11 @@ export interface RuntimeKitObserveToolResultResult {
 }
 
 export interface CreateGoodMemoryRuntimeKitInput {
+  includeWorkspaceFeedback?: boolean;
   defaultContextMode?: RuntimeKitContextMode;
   defaultMaxMemoryTokens?: number;
+  /** Keep fully delivered plain facts in stable order for prefix-cached model calls. */
+  stableFactOrder?: boolean;
   evidenceLedgerFormat?: EvidenceLedgerFormat;
   hostAdapter?: Pick<HostAdapter, "assessAction">;
   memory: GoodMemory;
@@ -190,6 +199,8 @@ export interface CreateGoodMemoryRuntimeKitInput {
 }
 
 export interface GoodMemoryRuntimeKit {
+  /** Lets a host supply the preceding user brief only when a bare follow-up needs it. */
+  needsWorkspaceFeedbackTopic?(query: string): boolean;
   afterModelCall(
     input: RuntimeKitAfterModelCallInput,
   ): Promise<RuntimeKitAfterModelCallResult>;

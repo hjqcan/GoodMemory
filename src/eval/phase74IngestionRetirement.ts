@@ -4,7 +4,6 @@ import {
   mkdir,
   open,
   readFile,
-  stat,
   unlink,
 } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
@@ -12,6 +11,9 @@ import { promisify } from "node:util";
 import { gunzip, gzip } from "node:zlib";
 
 import { z } from "zod";
+import { findSqliteSidecar } from "../storage/sqliteInspection";
+
+export { findSqliteSidecar };
 
 const gzipAsync = promisify(gzip);
 const gunzipAsync = promisify(gunzip);
@@ -320,12 +322,9 @@ function serializeReceipt(receipt: Phase74IngestionArchiveReceipt): string {
 export async function assertNoSqliteSidecars(
   sqlitePath: string,
 ): Promise<void> {
-  for (const suffix of ["-journal", "-wal", "-shm"]) {
-    if (await pathExists(`${sqlitePath}${suffix}`)) {
-      throw new Error(
-        `Phase 74 ingestion retirement refused SQLite sidecar ${suffix}.`,
-      );
-    }
+  const suffix = await findSqliteSidecar(sqlitePath);
+  if (suffix) {
+    throw new Error(`Phase 74 ingestion retirement refused SQLite sidecar ${suffix}.`);
   }
 }
 
@@ -387,18 +386,6 @@ async function readOptional(path: string): Promise<Buffer | null> {
   } catch (error) {
     if (isErrno(error, "ENOENT")) {
       return null;
-    }
-    throw error;
-  }
-}
-
-async function pathExists(path: string): Promise<boolean> {
-  try {
-    await stat(path);
-    return true;
-  } catch (error) {
-    if (isErrno(error, "ENOENT")) {
-      return false;
     }
     throw error;
   }

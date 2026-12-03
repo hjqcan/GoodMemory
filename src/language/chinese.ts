@@ -1,5 +1,5 @@
 import { parsePersonalPreferenceStatements } from "./personalPreferences";
-import { extractWithPersonalAttribution } from "./speakerAttribution";
+import { extractWithPersonalAttribution, speakerAttributedText } from "./speakerAttribution";
 import { matchCurrentAssertion } from "./currentAssertions";
 import type {
   MemoryCandidate,
@@ -220,10 +220,16 @@ const FIRST_PERSON_USE_PATTERN =
   /我(?:一直|最近|正在|已经)?(?:在)?(?:使用|用)(?:了)?\s*([^，。！？；]+?)(?=，|。|！|？|；|$)/u;
 const PERSONAL_ATTRIBUTE_PATTERN =
   /我的([^，。！？；]+?)(?:需要|花费|耗时)\s*([^，。！？；]+?)(?=，|。|！|？|；|$)/u;
-const OPEN_LOOP_PATTERN =
-  /我(?:仍然|还)?(?:需要|要|得)\s*([^，。！？；]+?)(?=，|。|！|？|；|$)/u;
-const PLANNED_OPEN_LOOP_PATTERN =
-  /我(?:明天|后天|後天|下周|下週|下个月|下個月|下月|下季度|明年)?(?:会|會|将|將|准备|準備|打算|计划|計劃)\s*([^，。！？；]+?)(?=，|。|！|？|；|$)/u;
+const TASK_TIME = "(?:今晚|明早|明晚|(?:今天|明天|后天|後天)(?:上午|下午|晚上)?|" +
+  "[本这這下](?:[周週]|星期)[一二三四五六日天末]?|(?:[周週]|星期)[一二三四五六日天末]|" +
+  "下个月|下個月|下月|下季度|明年)";
+const PERSONAL_TASK_PREFIX = new RegExp(
+  `^(?:(?<before>${TASK_TIME})[，,]?\\s*)?我(?<after>${TASK_TIME})?` +
+    "(?:(?<need>(?:仍然|仍|还|還)(?:需要|需|要|得)|需要|得(?!到|了|出|知))|" +
+    "(?:准备|準備|打算|计划|計劃|将|將)|(?<ambiguous>[会會要]))",
+  "u",
+);
+const TASK_TIME_AFTER_MODAL = new RegExp(`^(?:在)?${TASK_TIME}`, "u");
 const RECENT_EVENT_PATTERN =
   /我(?:实际上|刚刚|刚|今天|昨天|上周|最近)\s*([^，。！？；]+?)(?=，|。|！|？|；|$)/u;
 const COMPLETED_FIRST_PERSON_EVENT_PATTERN =
@@ -293,6 +299,43 @@ const CHINESE_BEHAVIORAL_DIRECTIVE_PATTERN =
   /^(?:(?:(?:请|請)(?:你|您)?|(?:麻烦|麻煩)(?:你|您)?)[，,]?\s*)?(?:不要|别|別|避免|优先|優先|保持|确保|確保|保证|保證|维持|維持|用|使用|改用|读取|讀取|写入|寫入|创建|創建|建立|告诉|告訴|回复|回覆|回答|给|給|运行|運行|执行|執行|调用|調用|打开|打開|关闭|關閉|删除|刪除|移动|移動|复制|複製|汇报|彙報|检查|檢查|查看|确认|確認|验证|驗證|总结|總結|概括|修复|修復|实现|實現|解释|解釋|添加|新增|更新|部署|重构|重構)/u;
 const CHINESE_DURABLE_BEHAVIORAL_SCOPE_PATTERN =
   /^(?:(?:(?:请|請)(?:你|您)?|(?:麻烦|麻煩)(?:你|您)?)\s*)?(?:以后|以後|今后|今後|始终|始終|总是|總是|每次|每当|每當|永远|永遠|绝不|絕不)/u;
+const TURN_SCOPE = "(?:这|這|本)(?:一)?(?:次|回|轮|輪|场|場|章|段|节|節|版)";
+const TURN_LOCAL_REQUEST = new RegExp(
+  `^(?:${TURN_SCOPE}[，,]?\\s*我|我${TURN_SCOPE})(?:只|更)?` +
+    "(?:偏好|喜欢|喜歡|希望|想|(?:要|需要)(?:看|听|聽|你|您))",
+  "u",
+);
+const TURN_HANDOFF = /^(?:请|請)?(?:你|您)?先[^。！？；\n]+[，,]\s*我(?:会|會)?(?:自己|亲自|親自)/u;
+const DIRECT_LIKING = /^我(?:也|更|很|挺|最|比较|比較)?(?:不太|不)?(?:喜欢|喜歡|偏好)/u;
+// A reaction to another person's particular action has no standing scope of its own.
+function isSpecificActionAppraisal(clause: string): boolean {
+  const liking = DIRECT_LIKING.exec(clause);
+  if (!liking) return false;
+  const object = clause.slice(liking[0].length).trimStart();
+  return /^[他她你您](?:们|們)?(?:刚才|剛才|刚刚|剛剛|当时|當時|昨天)/u.test(object) ||
+    /^[他她你您](?:们|們)?(?:先|随后|隨後|后来|後來)[^，,。！？；\n]+的[这這那](?!种|種|类|類|些)/u.test(object) ||
+    /^[这這那](?:一)?[个個位](?:已经|已經|刚才|剛才|刚刚|剛剛)[^，,。！？；\n]+[，,]\s*(?:还|還|却|卻|又)/u.test(object);
+}
+
+function splitAppraisalFromAssertions(clause: string): string[] {
+  const unquoted = maskQuotedText(clause);
+  if (!DIRECT_LIKING.test(unquoted) || hasUnterminatedQuote(clause)) return [clause];
+  const parts: string[] = [];
+  let start = 0;
+  for (const boundary of unquoted.matchAll(/[,，]\s*/gu)) {
+    const next = boundary.index + boundary[0].length;
+    const rest = unquoted.slice(next);
+    if (!/^我/u.test(rest) && !CHINESE_DURABLE_BEHAVIORAL_SCOPE_PATTERN.test(rest) &&
+      !EXPLICIT_FACT_DIRECTIVE_PATTERN.test(rest) && !CHINESE_INDEPENDENT_EXPLICIT_FACT_PATTERN.test(rest)) continue;
+    // Keep an unquoted report with its speaker through the end of the sentence.
+    if (/(?:[说說问問](?:道|过|過)?|表示|提到|声称|聲稱|引用)[：:]?\s*$/u.test(unquoted.slice(0, boundary.index))) break;
+    parts.push(clause.slice(start, boundary.index));
+    start = next;
+  }
+  parts.push(clause.slice(start));
+  return parts.some((part) => isSpecificActionAppraisal(maskQuotedText(part))) ? parts : [clause];
+}
+
 const CHINESE_CORRECTION_PREAMBLE_PATTERN =
   /^(?:纠正|糾正|更正|修正)(?:一下)?(?=\s|[：:,，。]|$)\s*(?:[：:,，。]\s*)?/u;
 const CHINESE_OBJECT_FRONTED_BEHAVIORAL_DIRECTIVE_PATTERN =
@@ -420,9 +463,22 @@ function extractChineseOptOutTarget(content: string): string {
     .trim();
 }
 
+function isTurnLocalDirection(unquoted: string): boolean {
+  return TURN_LOCAL_REQUEST.test(unquoted) || TURN_HANDOFF.test(unquoted);
+}
+
 function splitChineseClauses(text: string): string[] {
   return splitClausesGeneric(text)
     .filter(Boolean)
+    .flatMap(splitAppraisalFromAssertions)
+    .flatMap((clause) => isTurnLocalDirection(maskQuotedText(clause).trim())
+      ? splitTrailingClause(
+        clause,
+        (part) => classifyChineseBehavioralDirective(part) === "durable",
+        (part) => CHINESE_DURABLE_BEHAVIORAL_SCOPE_PATTERN.test(part),
+      )
+      : [clause]
+    )
     .flatMap((clause) =>
       EXPLICIT_FACT_DIRECTIVE_PATTERN.test(clause.trim()) ||
         EXPLICIT_FACT_OPT_OUT_PATTERN.test(clause.trim())
@@ -574,8 +630,7 @@ function classifyChineseBehavioralDirective(
   if (
     EXPLICIT_FACT_DIRECTIVE_PATTERN.test(trimmed) ||
     EXPLICIT_FACT_OPT_OUT_PATTERN.test(trimmed) ||
-    analysis.sourceOfTruthDirective ||
-    /^我(?:更)?(?:喜欢|喜歡|偏好)/u.test(trimmed)
+    analysis.sourceOfTruthDirective
   ) {
     return "none";
   }
@@ -584,6 +639,10 @@ function classifyChineseBehavioralDirective(
   if (!unquoted) {
     return "none";
   }
+  if (isTurnLocalDirection(unquoted) || isSpecificActionAppraisal(unquoted)) {
+    return "one_off";
+  }
+  if (DIRECT_LIKING.test(trimmed)) return "none";
   const correctionMatch = unquoted.match(CHINESE_CORRECTION_PREAMBLE_PATTERN);
   const corrected = correctionMatch
     ? unquoted.slice(correctionMatch[0].length).trim()
@@ -625,7 +684,7 @@ function classifyChineseExplicitCompoundClause(
   clause: string,
 ): "dependent" | "fact" | "interrogative" | "one_off" | "unknown" {
   const trimmed = clause.trim();
-  if (classifyChineseBehavioralDirective(trimmed) !== "none") {
+  if (!isSpecificActionAppraisal(maskQuotedText(trimmed)) && classifyChineseBehavioralDirective(trimmed) !== "none") {
     return "one_off";
   }
   if (isChineseInterrogativeClause(trimmed, trimmed)) {
@@ -988,13 +1047,15 @@ function cleanActivityTarget(value: string): string {
     .trim();
 }
 
+interface ChineseOccurrenceContext {
+  locale: string;
+  observedAt?: string;
+  timezone?: string;
+}
+
 function extractChineseOccurrenceEvent(
   content: string,
-  context: {
-    locale: string;
-    observedAt?: string;
-    timezone?: string;
-  },
+  context: ChineseOccurrenceContext,
 ): { content: string; occurrenceExpression: ReturnType<typeof parseChineseTemporalExpressions>[number] } | undefined {
   if (
     /[?？]/u.test(content) ||
@@ -1033,6 +1094,38 @@ function cleanProjectTarget(value: string): string {
   return cleanValue(value)
     .replace(/^(一个|一项|这个|该)/u, "")
     .trim();
+}
+
+// Only a direct author assertion can create a personal task. Bare 会/要
+// also express ability and desire; those forms need a time or action sequence.
+function extractPersonalOpenLoop(
+  statement: string,
+): { content: string; subject: string } | undefined {
+  const prefix = PERSONAL_TASK_PREFIX.exec(statement);
+  if (!prefix?.groups || hasUnterminatedQuote(statement)) return undefined;
+  const rest = statement.slice(prefix[0].length);
+  const syntax = maskQuotedText(rest);
+  if (
+    /^\s*(?:你|您|了(?!解)|好了|的)/u.test(rest) ||
+    /[，,]\s*(?:如果|假如|除非|前提是)/u.test(syntax)
+  ) return undefined;
+
+  // Slice the original at an unquoted boundary so a quoted title or a
+  // quantity in the object survives extraction verbatim.
+  const end = syntax.search(/[，,。！？；!?;]/u);
+  const object = end < 0 ? rest : rest.slice(0, end);
+  const subject = cleanValue(object);
+  if (!subject) return undefined;
+  const timed = Boolean(prefix.groups.before || prefix.groups.after) ||
+    TASK_TIME_AFTER_MODAL.test(syntax.trimStart());
+  if (prefix.groups.ambiguous && !timed) {
+    const actionSyntax = end < 0 ? syntax : syntax.slice(0, end);
+    if (!/(?:先.+|一下|之后|之後|完)再\S/u.test(actionSyntax)) return undefined;
+  }
+  const content = prefix.groups.need && !timed
+    ? `我仍需${subject}。`
+    : `${cleanValue(prefix[0] + object)}。`;
+  return { content, subject };
 }
 
 function createOpenLoopFactCandidate(
@@ -1144,60 +1237,16 @@ function shouldSkipExplicitFactForProfileLikeClause(
   );
 }
 
-function maybeExtractCandidatesFromClause(
-  content: string,
+function extractChineseSelfReports(
+  trimmed: string,
   index: number,
   nextId: () => string,
-  analysis?: LanguageContentAnalysis,
-  explicitFact = false,
-  occurrenceContext?: {
-    locale: string;
-    observedAt?: string;
-    timezone?: string;
-  },
-  markAuthorDerived: (candidate: MemoryCandidate) => MemoryCandidate = (candidate) => candidate,
+  occurrenceContext: ChineseOccurrenceContext,
 ): MemoryCandidate[] {
-  const trimmed = content.trim();
-  if (!trimmed) {
-    return [];
-  }
-
-  if (EXPLICIT_FACT_OPT_OUT_PATTERN.test(trimmed)) {
-    return [{
-      content: trimmed,
-      explicitness: "explicit",
-      id: nextId(),
-      kindHint: "feedback",
-      metadata: {
-        appliesTo: "general_response",
-        feedbackKind: analysis?.feedbackKind,
-      },
-      sourceMessageIndex: index,
-      sourceRole: "user",
-    }];
-  }
-
-  if (!explicitFact && analysis?.behavioralDirective === "one_off") {
-    return [];
-  }
-  if (!explicitFact && analysis?.behavioralDirective === "durable") {
-    return [{
-      id: nextId(),
-      kindHint: "feedback",
-      explicitness: "explicit",
-      content: trimmed,
-      sourceMessageIndex: index,
-      sourceRole: "user",
-      metadata: {
-        feedbackKind: deriveFeedbackKind(trimmed, analysis),
-        appliesTo: "general_response",
-      },
-    }];
-  }
-
-  const occurrenceEvent = extractChineseOccurrenceEvent(
+  const task = extractPersonalOpenLoop(trimmed);
+  const occurrenceEvent = !task && extractChineseOccurrenceEvent(
     trimmed,
-    occurrenceContext ?? { locale: "zh-CN" },
+    occurrenceContext,
   );
   if (occurrenceEvent) {
     return [createFactCandidate(
@@ -1401,35 +1450,13 @@ function maybeExtractCandidatesFromClause(
     );
   }
 
-  const openLoopMatch = trimmed.match(OPEN_LOOP_PATTERN);
-  if (openLoopMatch?.[1]) {
-    const task = cleanActivityTarget(openLoopMatch[1]);
-    candidates.push(
-      createOpenLoopFactCandidate(
-        index,
-        nextId,
-        `我仍需${task}。`,
-        task,
-      ),
-    );
-  }
-
-  const plannedOpenLoopMatch = trimmed.match(PLANNED_OPEN_LOOP_PATTERN);
-  if (plannedOpenLoopMatch?.[1]) {
-    const task = cleanActivityTarget(plannedOpenLoopMatch[1]);
-    candidates.push(
-      createOpenLoopFactCandidate(
-        index,
-        nextId,
-        `我仍需${task}。`,
-        task,
-      ),
-    );
+  if (task) {
+    candidates.push(createOpenLoopFactCandidate(index, nextId, task.content, task.subject));
   }
 
   const projectActivityMatch = trimmed.match(PROJECT_ACTIVITY_PATTERN);
   const recentEventMatch = trimmed.match(RECENT_EVENT_PATTERN);
-  if (recentEventMatch?.[1] && !projectActivityMatch) {
+  if (recentEventMatch?.[1] && !projectActivityMatch && !task) {
     const event = cleanActivityTarget(recentEventMatch[1]);
     candidates.push(
       createFactCandidate(index, nextId, `我${event}。`, "event"),
@@ -1487,12 +1514,12 @@ function maybeExtractCandidatesFromClause(
   if (currentProjectInvolvementMatch?.[1]) {
     const project = cleanProjectTarget(currentProjectInvolvementMatch[1]);
     candidates.push(
-      markAuthorDerived(createGenericProjectFactCandidate(
+      createGenericProjectFactCandidate(
         index,
         nextId,
         `我正在做${project}。`,
         project,
-      )),
+      ),
     );
   }
 
@@ -1535,7 +1562,64 @@ function maybeExtractCandidatesFromClause(
     );
   }
 
-  const preferenceMatch = trimmed.match(/我(?:更)?(?:喜欢|偏好)\s*([^，。！？；]+)/u);
+  return candidates;
+}
+
+function maybeExtractCandidatesFromClause(
+  content: string,
+  index: number,
+  nextId: () => string,
+  analysis?: LanguageContentAnalysis,
+  explicitFact = false,
+  occurrenceContext?: ChineseOccurrenceContext,
+  markAuthorDerived: (candidate: MemoryCandidate) => MemoryCandidate = (candidate) => candidate,
+): MemoryCandidate[] {
+  const trimmed = content.trim();
+  if (!trimmed) {
+    return [];
+  }
+
+  if (EXPLICIT_FACT_OPT_OUT_PATTERN.test(trimmed)) {
+    return [{
+      content: trimmed,
+      explicitness: "explicit",
+      id: nextId(),
+      kindHint: "feedback",
+      metadata: {
+        appliesTo: "general_response",
+        feedbackKind: analysis?.feedbackKind,
+      },
+      sourceMessageIndex: index,
+      sourceRole: "user",
+    }];
+  }
+
+  if (!explicitFact && analysis?.behavioralDirective === "one_off") {
+    return [];
+  }
+  if (!explicitFact && analysis?.behavioralDirective === "durable") {
+    return [{
+      id: nextId(),
+      kindHint: "feedback",
+      explicitness: "explicit",
+      content: trimmed,
+      sourceMessageIndex: index,
+      sourceRole: "user",
+      metadata: {
+        feedbackKind: deriveFeedbackKind(trimmed, analysis),
+        appliesTo: "general_response",
+      },
+    }];
+  }
+
+  // An explicit request can preserve someone else's words as a fact. Infer
+  // personal fields only from the author view, leaving the quoted claim intact
+  // for the explicit-fact fallback below.
+  const personalText = explicitFact ? speakerAttributedText(trimmed).trim() : trimmed;
+  const candidates = extractChineseSelfReports(
+    personalText, index, nextId, occurrenceContext ?? { locale: "zh-CN" },
+  ).map((candidate) => candidate.kindHint === "fact" ? markAuthorDerived(candidate) : candidate);
+  const preferenceMatch = personalText.match(/我(?:更)?(?:喜欢|偏好)\s*([^，。！？；]+)/u);
   const explicitFactMatch = explicitFact ? trimmed : undefined;
   if (explicitFactMatch !== undefined) {
     const factContent = cleanExplicitFactContent(explicitFactMatch);
@@ -1553,7 +1637,7 @@ function maybeExtractCandidatesFromClause(
         sourceMessageIndex: index,
         sourceRole: "user",
         metadata: {
-          ...buildFactMetadata(factContent),
+          ...buildFactMetadata(cleanExplicitFactContent(personalText)),
         },
       });
     }

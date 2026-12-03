@@ -125,7 +125,7 @@ export const INSPECT_HELP_TEXT = [
   "",
   "Storage Flags",
   "  --storage-provider <memory|sqlite|postgres>",
-  "  --storage-url <path-or-url>",
+  "  --storage-url <path-or-url>   SQLite file (including a checkpointed backup) or PostgreSQL URL",
   "",
   "Output Flags",
   "  --include-runtime",

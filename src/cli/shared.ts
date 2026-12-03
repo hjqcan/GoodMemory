@@ -12,13 +12,10 @@ import {
   createPostgresVectorStore,
   probeReadOnlyPostgresStorageBackend,
 } from "../storage/postgres";
-import {
-  createSQLiteDocumentStore,
-  createSQLiteSessionStore,
-  createSQLiteVectorStore,
-} from "../storage/sqlite";
+import { withSQLiteInspectionStores } from "../storage/sqlite";
 import type {
   GoodMemory,
+  GoodMemoryConfig,
   RecallInput,
   RecallResult,
 } from "../api/contracts";
@@ -246,36 +243,29 @@ export async function resolveStorageConfig(
   };
 }
 
-export async function createDiagnosticMemory(
+export async function readDiagnosticMemory<T>(
   flags: ParsedFlags,
-  options?: DiagnosticMemoryOptions,
-): Promise<{
-  memory: InternalDiagnosticGoodMemory;
-  storage: CLIStorageConfig;
-}> {
-  const storage = await resolveStorageConfig(flags, options);
-  const readOnlySQLiteAdapters =
-    options?.readOnlyStorage &&
-    storage.provider === "sqlite" &&
-    storage.url &&
-    storage.url !== ":memory:"
-      ? {
-          documentStore: createSQLiteDocumentStore(storage.url, {
-            readOnly: true,
-          }),
-          sessionStore: createSQLiteSessionStore(storage.url, {
-            readOnly: true,
-          }),
-          vectorStore:
-            options?.includeVectorStore === false
-              ? createInMemoryVectorStore()
-              : createSQLiteVectorStore(storage.url, {
-                  readOnly: true,
-                }),
-        }
-      : undefined;
+  options: { includeVectorStore?: boolean; ignoreMemory?: boolean },
+  read: (memory: InternalDiagnosticGoodMemory) => Promise<T>,
+): Promise<{ result: T; storage: CLIStorageConfig }> {
+  if (options.ignoreMemory) {
+    const { memory, storage } = createIgnoredDiagnosticMemory();
+    return { result: await read(memory), storage };
+  }
+  const storage = await resolveStorageConfig(flags, { readOnlyStorage: true });
+  async function run(adapters?: GoodMemoryConfig["adapters"]) {
+    const memory = createGoodMemory({
+      adapters,
+      storage: { provider: storage.provider, url: storage.url },
+    }) as InternalDiagnosticGoodMemory;
+    return { result: await read(memory), storage };
+  }
+  if (storage.provider === "sqlite" && storage.url && storage.url !== ":memory:") {
+    return withSQLiteInspectionStores(storage.url, options.includeVectorStore !== false, (stores) =>
+      run({ ...stores, vectorStore: stores.vectorStore ?? createInMemoryVectorStore() })
+    );
+  }
   const readOnlyPostgresAdapters =
-    options?.readOnlyStorage &&
     storage.provider === "postgres" &&
     storage.url
       ? {
@@ -288,7 +278,7 @@ export async function createDiagnosticMemory(
             { readOnly: true },
           ),
           vectorStore:
-            options?.includeVectorStore === false
+            options.includeVectorStore === false
               ? createInMemoryVectorStore()
               : createPostgresVectorStore(
                   { url: storage.url },
@@ -297,19 +287,10 @@ export async function createDiagnosticMemory(
         }
       : undefined;
 
-  return {
-    memory: createGoodMemory({
-      adapters: readOnlySQLiteAdapters ?? readOnlyPostgresAdapters,
-      storage: {
-        provider: storage.provider,
-        url: storage.url,
-      },
-    }) as InternalDiagnosticGoodMemory,
-    storage,
-  };
+  return run(readOnlyPostgresAdapters);
 }
 
-export function createIgnoredDiagnosticMemory(): {
+function createIgnoredDiagnosticMemory(): {
   memory: InternalDiagnosticGoodMemory;
   storage: CLIStorageConfig;
 } {

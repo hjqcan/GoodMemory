@@ -2993,7 +2993,7 @@ describe("deterministic memory extractor", () => {
       },
       {
         category: "personal",
-        content: "我仍需休息一下再校准光谱仪。",
+        content: "我会休息一下再校准光谱仪。",
         factKind: "open_loop",
         kindHint: "fact",
       },

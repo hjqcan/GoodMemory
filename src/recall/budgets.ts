@@ -1,1 +1,2 @@
 export const FEEDBACK_RECALL_LIMIT = 3;
+export const WORKSPACE_FEEDBACK_LIMIT = 8;

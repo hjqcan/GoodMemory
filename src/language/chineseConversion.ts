@@ -4,7 +4,7 @@ import {
 } from "./generic";
 import type { LanguagePack } from "./contracts";
 
-export const CHINESE_ANALYZER_VERSION = "24-document-containers";
+export const CHINESE_ANALYZER_VERSION = "27-specific-action-appraisal";
 
 const SEGMENTERS = new Map<string, Intl.Segmenter>();
 type Tokenizer = LanguagePack["tokenizeForScoring"];

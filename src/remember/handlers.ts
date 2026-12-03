@@ -1421,7 +1421,13 @@ export async function writeRememberCandidate(input: {
     return;
   }
 
-  const superseded = scopedFeedback.find(
+  // Distinct whole-message rules can apply to the same workspace. Sharing that scope
+  // does not identify an earlier instruction for replacement; exact repeats merged above.
+  const additiveRule = candidate.sourceRole === "user" && context.input.annotations?.some((annotation) =>
+    annotation.messageIndex === candidate.sourceMessageIndex && annotation.wholeMessage &&
+    annotation.kindHint === "feedback" && annotation.confirmed && annotation.remember === "always"
+  );
+  const superseded = additiveRule ? undefined : scopedFeedback.find(
     (feedback) =>
       feedback.lifecycle === "active" &&
       feedback.kind === resolveFeedbackKind(candidate) &&
@@ -1456,6 +1462,15 @@ export async function writeRememberCandidate(input: {
     timestamp,
     candidateSourceLanguage,
   );
+  const author = context.sourceMessagesByIndex.get(candidate.sourceMessageIndex);
+  if (additiveRule && feedback.tags?.includes("workspace-feedback") &&
+      author?.role === "user" && author.content.includes(feedback.rule)) {
+    // Retain the full source for inspection. Recall evidence quotes only the approved rule.
+    const evidence = buildCandidateEvidence(context.input.scope, candidate, feedback.id,
+      context.createId(), timestamp, candidateSourceLanguage, [author], feedback.rule);
+    await context.setDocumentWithRollback(EVIDENCE_COLLECTION, evidence.id, evidence);
+    feedback.evidence = [evidence.id];
+  }
 
   if (superseded) {
     await context.setDocumentWithRollback(
@@ -1478,5 +1493,6 @@ export async function writeRememberCandidate(input: {
     memoryId: feedback.id,
     reason: superseded ? "superseded_feedback" : "explicit_feedback",
     ...buildRememberEventTrace(candidate),
+    ...(feedback.evidence?.length && { evidenceIds: feedback.evidence }),
   });
 }

@@ -246,6 +246,25 @@ describe("remember episodes", () => {
     expect(episode).toBeNull();
   });
 
+  it("does not repeat one fact in an episode for an unrelated assistant commitment", () => {
+    const episode = maybeBuildEpisode(
+      {
+        scope: { userId: "user-1", sessionId: "s-1" },
+        messages: [
+          { role: "user", content: "我还需要校准压力计。" },
+          { role: "assistant", content: "我会布置花展。" },
+        ],
+      },
+      [{
+        id: "candidate-1", kindHint: "fact", explicitness: "explicit",
+        content: "我仍需校准压力计。", sourceRole: "user", sourceMessageIndex: 0,
+        metadata: { factKind: "open_loop" },
+      }],
+      "episode-1", TIMESTAMP, createLanguageService(), "zh-CN",
+    );
+    expect(episode).toBeNull();
+  });
+
   it("does not treat overlapping non-continuity commentary as assistant follow-through", () => {
     const episode = maybeBuildEpisode(
       {

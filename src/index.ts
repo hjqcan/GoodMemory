@@ -251,6 +251,7 @@ export {
   createSQLiteDocumentStore,
   createSQLiteSessionStore,
   createSQLiteVectorStore,
+  withSQLiteDocumentSnapshot,
 } from "./storage/sqlitePublic";
 export type {
   PostgresStorageConfig,
@@ -438,6 +439,7 @@ export type {
   FeedbackProposalReceipt,
   FeedbackResult,
   ForgetInput,
+  SetMemoryActiveInput,
   ForgetResult,
   GoodMemory,
   GoodMemoryConfig,

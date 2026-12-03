@@ -7,6 +7,72 @@ import {
 } from "../../src";
 
 describe("LanguagePack public API integration", () => {
+  it.each([
+    ["zh-CN", "我喜欢她先招呼烫手的那盘菜，也喜欢“我腿昨天也这样”。我偏好短段落。"],
+    ["zh-CN", "我喜欢那个已经替他救了人，还不肯见他的人，我偏好短段落。"],
+    ["zh-TW", "我偏好短段落，我喜歡他剛才接住了掉下來的零件。"],
+    ["zh-CN", "我不喜欢她刚才把样本放回那个托盘。我偏好短段落。"],
+  ])("separates a reaction to one event from a standing preference (%s, %s)", async (locale, content) => {
+    const scope = { userId: "reviewer", sessionId: "working" };
+    const inputs: string[] = [];
+    const appraisal = content.match(/(?:喜欢|喜歡)([^，。！？；]+)/u)![1]!;
+    const memory = createGoodMemory({
+      storage: { provider: "memory" },
+      adapters: { assistedExtractor: { async extract(input) {
+        inputs.push(input.messages[0]!.content);
+        return { ignoredMessageCount: 0, candidates: [{
+          id: "misread-appraisal", kindHint: "preference" as const, explicitness: "explicit" as const,
+          sourceMessageIndex: 0, sourceRole: "user" as const, content: appraisal,
+          metadata: { preferenceCategory: "response_style", preferenceValue: appraisal },
+        }] };
+      } } },
+    });
+    await memory.remember({ scope, locale, extractionStrategy: "llm-assisted", messages: [
+      { role: "user", content },
+    ] });
+    const { durable } = await memory.exportMemory({ scope });
+    expect(durable.preferences.map(({ value }) => value)).toEqual(["短段落"]);
+    expect(inputs).toHaveLength(1);
+    expect(inputs[0]).toContain("我偏好短段落");
+    expect(inputs[0]).not.toContain(appraisal);
+    expect(durable.sourceMessages?.some((source) => source.content === content)).toBe(true);
+  });
+
+  it("preserves a habitual action and an expressly remembered favorite", async () => {
+    const scope = { userId: "reader" };
+    const memory = createGoodMemory({ storage: { provider: "memory" } });
+    await memory.remember({ scope, locale: "zh-CN", messages: [
+      { role: "user", content: "我喜欢她每次先说明原因再给建议。请记住我喜欢他刚才说的那个比喻。" },
+      { role: "user", content: "我喜欢那个已经停产的牌子。" },
+    ] });
+    const { durable } = await memory.exportMemory({ scope });
+    expect(durable.preferences.map(({ value }) => value).sort())
+      .toEqual(["她每次先说明原因再给建议", "他刚才说的那个比喻", "那个已经停产的牌子"].sort());
+  });
+
+  it("does not grant authorship to reported speech beside the reaction", async () => {
+    const scope = { userId: "reviewer" };
+    const memory = createGoodMemory({ storage: { provider: "memory" } });
+    await memory.remember({ scope, locale: "zh-CN", messages: [
+      { role: "user", content: "我喜欢她刚才画的那幅画，朋友说，我偏好蓝墨水。" },
+    ] });
+    expect((await memory.exportMemory({ scope })).durable.preferences).toEqual([]);
+  });
+  it("recalls the author's named preference topic in a new session", async () => {
+    const memory = createGoodMemory({ storage: { provider: "memory" } });
+    const scope = { userId: "author", workspaceId: "book" };
+    await memory.remember({ scope: { ...scope, sessionId: "one" }, messages: [
+      { role: "user", content: "我偏好四行以内的雾港短段落。" },
+      { role: "user", content: "我也喜欢淡淡的青柠红茶。" },
+    ] });
+    const recall = async (query: string) => (await memory.recall({
+      scope: { ...scope, sessionId: "two" }, retrievalProfile: "general_chat", query,
+    })).preferences.map(record => record.value);
+    expect(await recall("换章了。请沿用我的段落偏好，检查下一章。")).toEqual(["四行以内的雾港短段落"]);
+    expect(await recall("我的段落偏好是什麼？")).toEqual(["四行以内的雾港短段落"]);
+    expect(await recall("请沿用他的段落偏好，检查下一章。")).toEqual([]);
+    expect(await recall("人物说「请沿用我的段落偏好」，请检查下一章。")).toEqual([]);
+  });
   it("keeps a complete URL reference through the public remember API", async () => {
     const memory = createGoodMemory({ storage: { provider: "memory" } });
     const scope = { userId: "u-canonical-url", workspaceId: "workspace-a" };
@@ -205,7 +271,7 @@ describe("LanguagePack public API integration", () => {
 
     expect(remembered.metadata).toMatchObject({
       languagePackId: "zh-Hant",
-      languagePackVersion: "24-document-containers",
+      languagePackVersion: "27-specific-action-appraisal",
       locale: "zh-TW",
     });
     expect(recalled.facts.some((fact) => fact.content.includes("供應商審批"))).toBe(
@@ -213,7 +279,7 @@ describe("LanguagePack public API integration", () => {
     );
     expect(recalled.metadata).toMatchObject({
       languagePackId: "zh-Hant",
-      languagePackVersion: "24-document-containers",
+      languagePackVersion: "27-specific-action-appraisal",
       locale: "zh-TW",
     });
   });

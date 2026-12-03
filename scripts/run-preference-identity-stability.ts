@@ -577,9 +577,19 @@ export function buildPreferenceIdentityEffectivePromptIdentity(input: {
 }): PreferenceIdentityEffectivePromptIdentity {
   const promptBuilder = input.promptBuilder ?? buildPreferenceIdentityPrompt;
   const system = input.system ?? MEMORY_EXTRACTION_SYSTEM_PROMPT;
-  const baseSchema = stableValue(
-    input.schemaJson ?? z.toJSONSchema(memoryExtractionResultSchema),
-  );
+  // The preregistered extraction schema spells the primitive attribute union as
+  // anyOf. Zod 4.6 emits the equivalent type array. Preserve that spelling only
+  // for bare record values, so changes to types or constraints still change the hash.
+  const sourceSchema = input.schemaJson ?? z.toJSONSchema(memoryExtractionResultSchema);
+  const baseSchema = JSON.parse(JSON.stringify(sourceSchema, (key, entry) => {
+    if (
+      key === "additionalProperties" && entry && typeof entry === "object" &&
+      Object.keys(entry).length === 1 && Array.isArray(entry.type)
+    ) {
+      return { anyOf: entry.type.map((type: string) => ({ type })) };
+    }
+    return entry;
+  }));
   const buildArm = (
     arm: PreferenceIdentityKeyMode,
   ): PreferenceIdentityEffectivePromptArmIdentity => {

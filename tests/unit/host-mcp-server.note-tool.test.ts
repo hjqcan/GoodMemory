@@ -119,7 +119,7 @@ describe("goodmemory_write_note MCP tool", () => {
     for (const name of ["goodmemory_remember", "goodmemory_write_note"]) {
       const schema = z.toJSONSchema(server._registeredTools[name]!.inputSchema!, { io: "input" });
       const observedAt = schema.properties?.observedAt;
-      expect(observedAt).toHaveProperty("anyOf", [{ type: "string" }, { type: "null" }]);
+      expect(observedAt).toHaveProperty("type", ["string", "null"]);
       const description = typeof observedAt === "object" ? observedAt.description : undefined;
       expect(description).toContain("RFC 3339");
       expect(description).toContain("Omit");

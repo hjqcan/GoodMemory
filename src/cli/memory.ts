@@ -20,8 +20,7 @@ import type {
 import {
   clipText,
   compareStrings,
-  createDiagnosticMemory,
-  createIgnoredDiagnosticMemory,
+  readDiagnosticMemory,
   flagEnabled,
   formatScope,
   pathExists,
@@ -634,17 +633,16 @@ function renderForgetAllPayload(payload: {
   ].join("\n");
 }
 
+function readDiagnosticExport(flags: ParsedFlags, scope: MemoryScope, includeRuntime: boolean) {
+  return readDiagnosticMemory(
+    flags, { includeVectorStore: false },
+    (memory) => memory.exportMemory({ includeRuntime, scope }),
+  );
+}
+
 async function handleInspect(flags: ParsedFlags): Promise<CLICommandOutput> {
   const scope = resolveScopeFromFlags(flags);
-  const includeRuntime = shouldIncludeRuntime(flags, scope);
-  const { memory, storage } = await createDiagnosticMemory(flags, {
-    includeVectorStore: false,
-    readOnlyStorage: true,
-  });
-  const result = await memory.exportMemory({
-    includeRuntime,
-    scope,
-  });
+  const { result, storage } = await readDiagnosticExport(flags, scope, shouldIncludeRuntime(flags, scope));
   const payload = buildInspectPayload({
     result,
     storage,
@@ -658,15 +656,7 @@ async function handleInspect(flags: ParsedFlags): Promise<CLICommandOutput> {
 
 async function handleStats(flags: ParsedFlags): Promise<CLICommandOutput> {
   const scope = resolveScopeFromFlags(flags);
-  const includeRuntime = shouldIncludeRuntime(flags, scope);
-  const { memory, storage } = await createDiagnosticMemory(flags, {
-    includeVectorStore: false,
-    readOnlyStorage: true,
-  });
-  const result = await memory.exportMemory({
-    includeRuntime,
-    scope,
-  });
+  const { result, storage } = await readDiagnosticExport(flags, scope, shouldIncludeRuntime(flags, scope));
   const payload = buildStatsPayload({
     result,
     storage,
@@ -684,21 +674,19 @@ async function handleTrace(flags: ParsedFlags): Promise<CLICommandOutput> {
   const retrievalProfile = parseRetrievalProfile(flags);
   const strategy = parseRecallStrategy(flags);
   const ignoreMemory = flagEnabled(flags, "ignore-memory");
-  const { memory, storage } = ignoreMemory
-    ? createIgnoredDiagnosticMemory()
-    : await createDiagnosticMemory(flags, {
-        readOnlyStorage: true,
-      });
-  const recall = await memory.diagnoseRecall({
-    ignoreMemory,
-    locale: flags.locale,
-    query,
-    referenceTime: flags["reference-time"],
-    retrievalProfile,
-    scope,
-    strategy,
-    timezone: flags.timezone,
-  });
+  const { result: recall, storage } = await readDiagnosticMemory(
+    flags, { ignoreMemory },
+    (memory) => memory.diagnoseRecall({
+      ignoreMemory,
+      locale: flags.locale,
+      query,
+      referenceTime: flags["reference-time"],
+      retrievalProfile,
+      scope,
+      strategy,
+      timezone: flags.timezone,
+    }),
+  );
   const payload = buildTracePayload({
     query,
     recall,
@@ -719,14 +707,7 @@ async function handleExportMemory(
   const includeRuntime = shouldIncludeRuntime(flags, scope);
   const outputPath = resolve(requireFlag(flags, "output"));
   const force = flagEnabled(flags, "force");
-  const { memory, storage } = await createDiagnosticMemory(flags, {
-    includeVectorStore: false,
-    readOnlyStorage: true,
-  });
-  const result = await memory.exportMemory({
-    includeRuntime,
-    scope,
-  });
+  const { result, storage } = await readDiagnosticExport(flags, scope, includeRuntime);
 
   await writeExportMemoryOutput({
     force,

@@ -52,6 +52,11 @@ type EngineRememberResult = RememberResult & { outcome: ExtractionOutcome };
 type RememberExtractionPipeline =
   ReturnType<typeof createRememberExtractionPipeline>;
 
+function isPersonalOpenLoop(candidate: MemoryCandidate): boolean {
+  return candidate.kindHint === "fact" && candidate.metadata?.factKind === "open_loop" &&
+    (candidate.metadata.category === "personal" || candidate.metadata.scopeKind === "identity");
+}
+
 export function createRememberWritePipeline(
   config: RememberEngineConfig,
   extractionPipeline: RememberExtractionPipeline,
@@ -76,7 +81,7 @@ export function createRememberWritePipeline(
       input = resolved.input;
       const {
         extraction: producerExtraction,
-        extractionWarning,
+        extractionWarnings,
         explicitOptOutSourceIndexes,
         optOutTargetSelectors,
         producerInput,
@@ -356,9 +361,7 @@ export function createRememberWritePipeline(
           // Read the restriction from the original candidate: a redactor that
           // returns a new object must not accidentally erase this requirement.
           const requiresDerivedSource = requiresFinalSourceGrounding(original);
-          if (!requiresDerivedSource && candidate.kindHint !== "profile" && candidate.kindHint !== "preference") return true;
           const indexes = candidateSourceMessageIndexes(candidate);
-          const originalIndexes = new Set(candidateSourceMessageIndexes(original));
           const requiresCurrentAssertion = requiresDerivedSource || (candidate.kindHint === "profile" &&
             candidate.metadata?.profileField === "currentProject" &&
             /^(?:en|zh-Hans|zh-Hant)$/u.test(
@@ -366,7 +369,25 @@ export function createRememberWritePipeline(
             ));
           // Producer indexes cannot turn off the risk check. Redaction may
           // remove a document boundary, but cannot create original authorship.
-          if (!hasAttributionRisk && !requiresCurrentAssertion) return true;
+          const sourceFiltered = indexes.some((index) =>
+            producerInput.messages[index]?.content !== input.messages[index]?.content);
+          if (!hasAttributionRisk && !requiresCurrentAssertion && !sourceFiltered) return true;
+          if (!requiresDerivedSource && candidate.kindHint !== "profile" && candidate.kindHint !== "preference") {
+            if (candidate.kindHint !== "fact" || candidate.sourceRole !== "user") return true;
+            // Some producers omit task metadata. Recognize the claim using the
+            // source language pack; proof still has to come from a cited message.
+            if (!isPersonalOpenLoop(candidate) && !isPersonalOpenLoop(original)) {
+              const context = resolveCandidateLanguage(candidate, sourceAnalyses, requestLanguage);
+              let id = 0;
+              const claims = language.extractCandidates({
+                messages: [{ role: "user", content: candidate.content }],
+                locale: context.locale,
+                nextId: () => `task-probe-${++id}`,
+              }, context);
+              if (!claims.some(isPersonalOpenLoop)) return true;
+            }
+          }
+          const originalIndexes = new Set(candidateSourceMessageIndexes(original));
           return indexes.some((index) =>
             originalIndexes.has(index) &&
             hasPersonalSourceSupport(original, producerInput.messages[index], index,
@@ -658,10 +679,7 @@ export function createRememberWritePipeline(
 
         await writeCoordinator.releaseOwnership();
 
-        const warnings: string[] = [];
-        if (extractionWarning) {
-          warnings.push(extractionWarning);
-        }
+        const warnings = [...(extractionWarnings ?? [])];
         if (
           state.accepted === 0 &&
           input.messages.length > 0 &&
@@ -675,7 +693,7 @@ export function createRememberWritePipeline(
           accepted: state.accepted,
           rejected: state.rejected,
           events: state.events,
-          outcome: extractionWarning
+          outcome: extractionWarnings
             ? "failed"
             : state.accepted > 0
               ? "committed"

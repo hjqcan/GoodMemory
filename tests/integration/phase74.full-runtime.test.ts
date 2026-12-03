@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import { mkdtemp, readdir, rm } from "node:fs/promises";
+import { Database } from "bun:sqlite";
+import { chmod, copyFile, cp, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -8,6 +9,7 @@ import {
   createPhase74FullRetrievalRuntime,
 } from "../../src/eval/phase74FullRuntime";
 import { buildPhase74LabelFreeCaseBoundary } from "../../src/eval/phase74Generalization";
+import { archivePhase74IngestionSnapshot } from "../../src/eval/phase74IngestionRetirement";
 import {
   loadPhase74ModelUsageLedger,
   type AttributedModelUsageAttempt,
@@ -43,6 +45,7 @@ describe("Phase 74 full retrieval runtime", () => {
   });
 
   it("seeds one content-addressed SQLite snapshot per memory group and representation", async () => {
+    let extractionCalls = 0;
     globalThis.fetch = (async (request, init) => {
       const url = typeof request === "string"
         ? request
@@ -64,6 +67,7 @@ describe("Phase 74 full retrieval runtime", () => {
       };
       const system = body.messages?.[0]?.content ?? "";
       const prompt = body.messages?.[1]?.content ?? "";
+      if (!system.includes("rank a bounded set")) extractionCalls++;
       const content = system.includes("rank a bounded set")
         ? JSON.stringify({
             orderedCandidateIds: [...prompt.matchAll(/"id":"([^"]+)"/gu)]
@@ -115,7 +119,7 @@ describe("Phase 74 full retrieval runtime", () => {
         model: "gpt-5.6-terra",
         provider: "openai" as const,
       };
-      const runtime = createPhase74FullRetrievalRuntime({
+      const runtimeOptions = {
         datasetSha256: "dataset-sha",
         evaluatorSourceSha256:
           "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
@@ -139,7 +143,8 @@ describe("Phase 74 full retrieval runtime", () => {
           conversationalExtraction:
             "123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0",
         },
-      });
+      } as const;
+      const runtime = createPhase74FullRetrievalRuntime(runtimeOptions);
       const configuration = {
         planner: { mode: "off" },
         representation: "atomic-contextual-raw-pointer",
@@ -255,6 +260,7 @@ describe("Phase 74 full retrieval runtime", () => {
       expect(second.costTrace?.ingestionKey).toBe(
         first.costTrace?.ingestionKey,
       );
+
       expect(e2Baseline.costTrace).toMatchObject({
         comparisonBranch: "baseline",
         ingestionKey: first.costTrace?.ingestionKey,
@@ -294,6 +300,70 @@ describe("Phase 74 full retrieval runtime", () => {
         expect(facts.length).toBeGreaterThan(0);
         expect(facts.every((fact) => !("accessCount" in fact) && !("lastAccessedAt" in fact))).toBe(true);
       }
+
+      // Old archives contain a single checkpointed image with a WAL-mode header.
+      const key = first.costTrace!.ingestionKey;
+      const sourceDirectory = join(root, "ingestion", key);
+      const replayRoot = join(root, "旧快照 #1%");
+      const replayDirectory = join(replayRoot, "ingestion", key);
+      const replayPath = join(replayDirectory, "memory.sqlite");
+      await mkdir(replayDirectory, { recursive: true });
+      await copyFile(
+        join(sourceDirectory, "manifest.json"),
+        join(replayDirectory, "manifest.json"),
+      );
+      await cp(
+        join(root, "ingestion-usage", key),
+        join(replayRoot, "ingestion-usage", key),
+        { recursive: true },
+      );
+      const source = new Database(join(sourceDirectory, "memory.sqlite"), { readwrite: true });
+      let legacyImage: Uint8Array;
+      try {
+        legacyImage = source.serialize();
+      } finally {
+        source.close();
+      }
+      legacyImage[18] = 2;
+      legacyImage[19] = 2;
+      await writeFile(replayPath, legacyImage);
+      await archivePhase74IngestionSnapshot({
+        archiveRoot: join(replayRoot, "archives"),
+        ingestionKey: key,
+        receiptPath: join(replayRoot, "ingestion-retirement", key + ".json"),
+        representation: configuration.representation,
+        runId: "offline-replay",
+        sourceManifestPath: join(replayDirectory, "manifest.json"),
+        sourceSqlitePath: replayPath,
+        stage: "E1",
+        stageSealSha256: "a".repeat(64),
+      });
+      const replay = createPhase74FullRetrievalRuntime({
+        ...runtimeOptions,
+        runDirectory: replayRoot,
+      });
+      const query = {
+        arm: configuration.representation, configuration, stage: "E1", testCase: labelFreeCase,
+      } as const;
+      const callsBeforeReplay = extractionCalls;
+      await replay.prepare(query);
+      await chmod(replayPath, 0o444);
+      await chmod(replayDirectory, 0o555);
+      try {
+        const restored = await replay.execute(query);
+        expect(restored.storedMemories).toEqual(first.storedMemories);
+        expect(restored.retrievedMemories).toEqual(first.retrievedMemories);
+        expect(extractionCalls).toBe(callsBeforeReplay);
+        expect((await readFile(replayPath)).equals(legacyImage)).toBe(true);
+        expect((await readdir(replayDirectory)).sort()).toEqual(["manifest.json", "memory.sqlite"]);
+      } finally {
+        await chmod(replayDirectory, 0o755);
+        await chmod(replayPath, 0o644);
+      }
+      // Failed capture also releases its private query directory.
+      await rm(replayPath);
+      await expect(replay.execute(query)).rejects.toMatchObject({ code: "SQLITE_CANTOPEN" });
+      expect(await readdir(join(replayRoot, "query-work"))).toEqual([]);
     } finally {
       await rm(root, { force: true, recursive: true });
     }

@@ -1,0 +1,25 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(git worktree *)",
+      "Bash(echo \"---exit $?---\")",
+      "Bash(grep -v '\\\\.test\\\\.ts$')",
+      "Bash(grep -v '\\\\.spec\\\\.ts$')",
+      "Bash(git -C /Users/hjqcan/workspace/GoodMemory status --short)",
+      "Bash(git -C /Users/hjqcan/workspace/GoodMemory branch --show-current)",
+      "Bash(git -C /Users/hjqcan/workspace/GoodMemory log --oneline -6)",
+      "Bash(git -C /Users/hjqcan/workspace/GoodMemory log --oneline -4 origin/main)",
+      "Bash(git fetch *)",
+      "Bash(git rev-list *)",
+      "Read(//private/tmp/MAB/**)",
+      "Read(//private/tmp/BEAM/**)",
+      "Read(//private/tmp/**)",
+      "Bash(curl -s -o /dev/null -w \"%{http_code}\" https://raw.githubusercontent.com/hjqcan/GoodMemory/main/REPRODUCING.md)",
+      "Bash(gh issue *)",
+      "Bash(gh pr *)",
+      "Bash(GOODMEMORY_ASSISTED_EXTRACTOR_PROVIDER=openai bun run gate:public-benchmark-claim -- --strict)",
+      "Bash(git commit --only benchmark-claims/beam.json -m 'Record the BEAM public post and the memory-benchmarks adapter PR *)",
+      "Bash(git push *)"
+    ]
+  }
+}

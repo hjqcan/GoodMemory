@@ -269,6 +269,10 @@ export interface GoodMemoryConfig {
 }
 
 export interface RecallInput {
+  /** Include active, explicitly saved instructions for this exact workspace even without lexical overlap. */
+  includeWorkspaceFeedback?: boolean;
+  /** Optional lexical ranking hint for standing rules only. Other recall lanes use query. */
+  workspaceFeedbackQuery?: string;
   scope: MemoryScope;
   query: string;
   retrievalProfile?: "general_chat" | "coding_agent";
@@ -315,6 +319,7 @@ export interface RecallResult {
   journal: SessionJournal | null;
   packet: MemoryPacket;
   metadata: {
+    workspaceFeedbackFocusId?: string;
     assistantInfluence?: RecallAssistantInfluence;
     routingDecision: RoutingDecision;
     tokenCount: number;
@@ -335,6 +340,7 @@ export interface RecallResult {
 }
 
 export interface BuildContextInput {
+  prioritizeWorkspaceFeedback?: boolean;
   recall: RecallResult;
   output?: "json" | "markdown" | "system_prompt_fragment" | "developer_prompt_fragment";
   maxTokens?: number;
@@ -343,11 +349,14 @@ export interface BuildContextInput {
   // injection to avoid redundant Evidence/Facts noise in the injected fragment).
   // Off by default so benchmark rendering is unchanged.
   suppressDuplicateEvidence?: boolean;
+  // Use a stable presentation order for a fully delivered list of plain facts in a prompt.
+  stableFactOrder?: boolean;
   // Per-call override of governance.contextFrame (prompt fragments only).
   contextFrame?: boolean;
 }
 
 export interface BuildContextResult {
+  deliveredWorkspaceFeedbackIds?: string[];
   output: "json" | "markdown" | "system_prompt_fragment" | "developer_prompt_fragment";
   content: string;
   // Present (true) when the rendered fragment opens with the data frame.
@@ -446,6 +455,15 @@ export interface ReviseMemoryResult {
 export interface ForgetInput {
   scope: MemoryScope;
   memoryId?: string;
+}
+
+export interface SetMemoryActiveInput {
+  scope: MemoryScope;
+  memoryId: string;
+  memoryType: "preference" | "feedback" | "fact";
+  active: boolean;
+  /** Refuse a stale review decision if the author or another writer has changed the record. */
+  expectedUpdatedAt?: string;
 }
 
 export interface ForgetResult {
@@ -781,6 +799,7 @@ export interface GoodMemory {
   remember(input: RememberInput): Promise<RememberResult>;
   reviseMemory(input: ReviseMemoryInput): Promise<ReviseMemoryResult>;
   forget(input: ForgetInput): Promise<ForgetResult>;
+  setMemoryActive?(input: SetMemoryActiveInput): Promise<boolean>;
   exportMemory(input: ExportMemoryInput): Promise<ExportMemoryResult>;
   importMemory(input: ImportMemoryInput): Promise<ImportMemoryResult>;
   /** Requires a projection-capable document store so scoped deletion is terminal. */

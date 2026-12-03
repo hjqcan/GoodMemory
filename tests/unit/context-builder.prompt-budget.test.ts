@@ -1,4 +1,5 @@
 import { describe, expect, it } from "bun:test";
+import { createFactMemory } from "../../src/domain/records";
 import { createLanguageService } from "../../src/language";
 import { renderMemoryPacket } from "../../src/recall/contextBuilder";
 import { estimateTextTokens } from "../../src/tokenEstimator";
@@ -12,6 +13,50 @@ const packet = {
 };
 
 describe("prompt budget delivery metadata", () => {
+  it("stabilizes complete plain facts after selection and preserves ranked clipped output", () => {
+    const facts = ["Zinc\n- belongs to Zinc", "Amber", "Lime"].map((content) =>
+      createFactMemory({
+        id: content,
+        userId: "reader",
+        category: "project",
+        content,
+        source: { method: "explicit", extractedAt: "2026-08-12T00:00:00Z" },
+      })
+    );
+    const summary = facts.map((fact) => `- ${fact.content}`).join("\n");
+    const withFacts = { factSummary: summary, noteSummary: "Facts: " + summary.replace(/\n/g, " ") };
+    const original = renderMemoryPacket(withFacts, "system_prompt_fragment", 256);
+    const stable = renderMemoryPacket(withFacts, "system_prompt_fragment", 256, undefined, { stableFacts: facts });
+    expect(stable.content).toContain("Facts: - Amber - Lime - Zinc - belongs to Zinc");
+    expect(stable.content).toContain(withFacts.noteSummary);
+    expect(stable.estimatedTokens).toBe(original.estimatedTokens);
+    const reversed = [...facts].reverse();
+    expect(renderMemoryPacket({
+      ...withFacts,
+      factSummary: reversed.map((fact) => `- ${fact.content}`).join("\n"),
+    }, "system_prompt_fragment", 256, undefined, { stableFacts: reversed })).toEqual(stable);
+
+    for (let budget = 1; budget < original.estimatedTokens; budget++) {
+      const ranked = renderMemoryPacket(withFacts, "system_prompt_fragment", budget);
+      if (!ranked.content.includes("Facts: - Zinc - belongs to Zinc - Amber - Lime")) {
+        expect(renderMemoryPacket(withFacts, "system_prompt_fragment", budget, undefined, {
+          stableFacts: facts,
+        })).toEqual(ranked);
+      }
+    }
+    const grouped = { factSummary: "Immediate next steps:\n" + summary };
+    expect(renderMemoryPacket(grouped, "system_prompt_fragment", 256, undefined, { stableFacts: facts }))
+      .toEqual(renderMemoryPacket(grouped, "system_prompt_fragment", 256));
+    const start = "2026-08-11T03:04:05.000Z";
+    const timed = [
+      { ...facts[0]!, occurrence: { start, endExclusive: "2026-08-11T03:04:05.001Z", precision: "instant" as const, timezone: "UTC" } },
+      ...facts.slice(1),
+    ];
+    const dated = { factSummary: summary.replace("- Zinc", `- [${start}, instant, UTC] Zinc`) };
+    expect(renderMemoryPacket(dated, "system_prompt_fragment", 256, undefined, { stableFacts: timed }))
+      .toEqual(renderMemoryPacket(dated, "system_prompt_fragment", 256));
+  });
+
   for (const output of outputs) {
     it(`${output}: distinguishes exhausted frame allowance from public zero`, () => {
       for (const budget of [1, estimateTextTokens(frame), estimateTextTokens(frame) + 1]) {

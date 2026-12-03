@@ -258,6 +258,15 @@ export function createSQLiteDocumentStore(
   ));
 }
 
+/** Read one consistent revision, including closed WAL databases without sidecars. */
+export async function withSQLiteDocumentSnapshot<T>(
+  path: string,
+  read: (store: DocumentStore) => Promise<T>,
+): Promise<T> {
+  const { withSQLiteInspectionStores } = await import("./sqlite");
+  return withSQLiteInspectionStores(path, false, ({ documentStore }) => read(documentStore));
+}
+
 export function createSQLiteSessionStore(
   path: string,
   options?: SQLiteStoreOptions,

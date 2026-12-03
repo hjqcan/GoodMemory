@@ -1,8 +1,10 @@
-import { Database } from "bun:sqlite";
+import { constants, Database } from "bun:sqlite";
 import { bindSQLiteDocumentStoreIdentity } from "./documentStoreIdentity";
+import { findSqliteSidecar, withSQLiteInspectionFile } from "./sqliteInspection";
 import { Buffer } from "node:buffer";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
+import { pathToFileURL } from "node:url";
 import type {
   SessionBuffer,
   SessionJournal,
@@ -222,12 +224,73 @@ function createDatabase(
   }
 }
 
-export function serializeSQLiteDatabase(path: string): Uint8Array {
-  const database = createDatabase(path, { readOnly: true });
+function openImmutableDatabase(path: string): Database {
+  ensureSQLiteCustomLibraryConfigured();
+  return new Database(
+    pathToFileURL(path).href + "?immutable=1",
+    constants.SQLITE_OPEN_READONLY | constants.SQLITE_OPEN_URI,
+  );
+}
+
+/** Immutable sources must be complete, standalone files with no pending journal. */
+export function serializeSQLiteDatabase(
+  path: string,
+  source: "live" | "immutable" = "live",
+): Uint8Array {
+  const database = source === "immutable"
+    ? openImmutableDatabase(path)
+    : createDatabase(path, { readOnly: true });
   try {
-    return database.serialize();
+    const image = database.serialize();
+    // serialize() has already folded committed WAL pages into this private image.
+    // SQLite documents setting the write/read versions to 1 for standalone replay:
+    // https://www.sqlite.org/c3ref/deserialize.html
+    if (image[18] === 2 && image[19] === 2) {
+      image[18] = 1;
+      image[19] = 1;
+    }
+    return image;
   } finally {
     database.close();
+  }
+}
+
+/** Short-lived diagnostic readers share one connection, including for runtime state. */
+export async function withSQLiteInspectionStores<T>(
+  path: string,
+  includeVectorStore: boolean,
+  read: (stores: {
+    documentStore: ProjectionCapableDocumentStore;
+    sessionStore: SessionStore;
+    vectorStore?: VectorStore;
+  }) => Promise<T>,
+): Promise<T> {
+  let openingLive = false;
+  const inspect = async (file: string, source: "live" | "immutable") => {
+    const options = { readOnly: true };
+    openingLive = source === "live";
+    const database = source === "immutable" ? openImmutableDatabase(file) : createDatabase(file, options);
+    try {
+      database.exec("BEGIN");
+      const stores = {
+        documentStore: documentStoreFromDatabase(file, database, options),
+        sessionStore: sessionStoreFromDatabase(database, options),
+        ...(includeVectorStore ? { vectorStore: vectorStoreFromDatabase(database, options) } : {}),
+      };
+      openingLive = false;
+      return await read(stores);
+    } finally {
+      database.close();
+    }
+  };
+  try {
+    return await withSQLiteInspectionFile(path, inspect);
+  } catch (error) {
+    // The last writer can close between sidecar discovery and SQLite's first
+    // read. Re-select the source only if the command has not started reading.
+    if (!openingLive || (error as NodeJS.ErrnoException)?.code !== "SQLITE_CANTOPEN" ||
+        await findSqliteSidecar(path)) throw error;
+    return withSQLiteInspectionFile(path, inspect);
   }
 }
 
@@ -743,7 +806,12 @@ export function createSQLiteDocumentStore(
   path: string,
   options?: SQLiteStoreOptions,
 ): ProjectionCapableDocumentStore {
-  const database = createDatabase(path, options);
+  return documentStoreFromDatabase(path, createDatabase(path, options), options);
+}
+
+function documentStoreFromDatabase(
+  path: string, database: Database, options?: SQLiteStoreOptions,
+): ProjectionCapableDocumentStore {
   if (!options?.readOnly) {
     ensureDocumentSchema(database);
   }
@@ -1228,7 +1296,10 @@ export function createSQLiteSessionStore(
   path: string,
   options?: SQLiteStoreOptions,
 ): SessionStore {
-  const database = createDatabase(path, options);
+  return sessionStoreFromDatabase(createDatabase(path, options), options);
+}
+
+function sessionStoreFromDatabase(database: Database, options?: SQLiteStoreOptions): SessionStore {
   if (!options?.readOnly) {
     ensureSessionSchema(database);
   }
@@ -1319,13 +1390,20 @@ export function createSQLiteVectorStore(
   options?: SQLiteStoreOptions,
   dependencies?: SQLiteVectorStoreDependencies,
 ): VectorStore {
+  return vectorStoreFromDatabase(createDatabase(path, options), options, dependencies);
+}
+
+function vectorStoreFromDatabase(
+  database: Database,
+  options?: SQLiteStoreOptions,
+  dependencies?: SQLiteVectorStoreDependencies,
+): VectorStore {
   const runtimeResolution =
     dependencies?.runtimeResolution ?? ensureSQLiteRuntimeResolution();
   const vectorExtensionConfig =
     dependencies?.vectorExtensionConfig ?? runtimeResolution.config.vectorExtension;
   const runtimeDiagnostics: SQLiteRuntimeDiagnostics =
     dependencies?.runtimeResolution?.diagnostics ?? runtimeResolution.diagnostics;
-  const database = createDatabase(path, options);
   if (!options?.readOnly) {
     ensureVectorSchema(database);
   }

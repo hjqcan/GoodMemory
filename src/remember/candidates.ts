@@ -42,6 +42,10 @@ export interface MessageAnnotation {
   messageIndex: number;
   remember?: MessageAnnotationRememberMode;
   kindHint?: Exclude<MemoryCandidateKindHint, "episode" | "noise">;
+  /** Keep a confirmed user feedback rule as one source message, including its qualifiers. */
+  wholeMessage?: true;
+  /** Optional literal span of the user message for a confirmed feedback rule. */
+  sourceExcerpt?: string;
   metadataPatch?: MemoryCandidateMetadata;
   confirmed?: boolean;
   verified?: boolean;

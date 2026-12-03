@@ -1,9 +1,12 @@
 import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
+import { existsSync } from "node:fs";
 import {
   cp,
   mkdir,
   readFile,
+  readdir,
+  realpath,
   rm,
   writeFile,
 } from "node:fs/promises";
@@ -50,8 +53,7 @@ const REVIEWER =
 const SNAPSHOT_ROOT = "/tmp/c6-v4-snapshot";
 const REVIEWED_AT =
   "2026-07-31T03:00:00.000Z";
-const maybePinnedAppleGitIt =
-  process.platform === "darwin" ? it : it.skip;
+const gitMismatch = await observedGitMismatch();
 
 describe("C6 source-v4 bounded review workflow", () => {
   it("parses only exact create-only preparation and recorder options", () => {
@@ -88,8 +90,29 @@ describe("C6 source-v4 bounded review workflow", () => {
     ).toThrow("unknown");
   });
 
-  maybePinnedAppleGitIt(
-    "records a rejected review as a five-file negative receipt and blocks activation",
+  it.skipIf(gitMismatch === undefined)(
+    "refuses to record review provenance with a different Git toolchain",
+    async () => {
+      await withC6GateTemporaryRoot("goodmemory-c6-git-mismatch-", async (root) => {
+        const paths = C6_SOURCE_V4_BOUNDED_REVIEW_PATHS;
+        for (const path of [paths.dispatch, paths.input, paths.request, paths.response]) {
+          await writePath(root, path, await readFile(join(process.cwd(), path)));
+        }
+        await expect(recordC6SourceV4BoundedReviewProvenance({
+          authorTaskName: AUTHOR,
+          outputRoot: root,
+          repositoryRoot: root,
+          reviewerAgentName: REVIEWER,
+        })).rejects.toThrow(gitMismatch!);
+        expect((await readdir(join(root, dirname(paths.input)))).sort()).toEqual([
+          "dispatch.json", "input.json", "request.json", "response.json",
+        ]);
+      });
+    },
+  );
+
+  it.skipIf(gitMismatch !== undefined)(
+    "records a rejected review as a five-file negative receipt and blocks activation (requires recorded Apple Git-155)",
     async () => {
       await withC6GateTemporaryRoot(
         "goodmemory-c6-rejected-review-",
@@ -272,6 +295,23 @@ describe("C6 source-v4 bounded review workflow", () => {
     30_000,
   );
 });
+
+// These are the independently recorded C6 toolchain values. Exercise the
+// recorder even on a host that cannot produce the historical receipt.
+async function observedGitMismatch(): Promise<string | undefined> {
+  const path = "/usr/bin/git";
+  const recordedSha256 = "7588ceab299393618d6f8861502ac0588d1594025f301d9a61a898215b5571d3";
+  if (!existsSync(path)) return "ENOENT";
+  if (await realpath(path) !== path) return "C6 Git executable path mismatch";
+  if (sha256(await readFile(path)) !== recordedSha256) {
+    return "C6 Git executable SHA-256 mismatch";
+  }
+  const { stdout } = await execFileAsync(path, ["--version"]);
+  if (stdout.trim() !== "git version 2.50.1 (Apple Git-155)") {
+    return "C6 Git executable version mismatch";
+  }
+  return undefined;
+}
 
 async function writePath(
   root: string,

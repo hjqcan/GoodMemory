@@ -61,6 +61,8 @@ import { evaluateVerificationHints } from "../verify/policy";
 import type { TemporalConstraint } from "./recallPlan";
 
 import { selectNotes } from "./selectors/noteSelection";
+import { rankWorkspaceFeedback } from "./selectors/recordSelection";
+import { WORKSPACE_FEEDBACK_LIMIT } from "./budgets";
 export async function assembleRecallResult(input: {
   config: RecallEngineConfig;
   context: RecallRequestContext;
@@ -262,21 +264,44 @@ export async function assembleRecallResult(input: {
     policyContext,
     factIsSupported,
   );
-  const visibleFeedback = includeGuidanceLanes
+  const includeStanding = recallInput.includeWorkspaceFeedback && Boolean(recallInput.scope.workspaceId);
+  const standing = (record: (typeof content.feedback)[number]) =>
+    record.userId === recallInput.scope.userId && record.tenantId === recallInput.scope.tenantId &&
+    record.workspaceId === recallInput.scope.workspaceId && record.agentId === recallInput.scope.agentId &&
+    record.lifecycle === "active" && record.appliesTo === "workspace" &&
+    record.source.method === "explicit" && record.tags?.includes("workspace-feedback") &&
+    Date.parse(record.updatedAt) <= Date.parse(context.currentReferenceTime);
+  let feedbackPool = content.feedback;
+  if (includeStanding && content.projected) {
+    const workspaceRules = (await config.repositories.feedback.listByScope(recallInput.scope)).filter(standing);
+    feedbackPool = [...new Map([...feedbackPool, ...workspaceRules].map((r) => [r.id, r])).values()];
+  }
+  const visibleFeedback = includeGuidanceLanes || includeStanding
     ? await applyRecallPolicyToRecords(
-        content.feedback,
+        includeGuidanceLanes ? feedbackPool : feedbackPool.filter(standing),
         "feedback",
         policyContext,
       )
     : [];
-  const feedback = selectFeedbackForQuery(
-    visibleFeedback,
+  const matchedFeedback = selectFeedbackForQuery(
+    includeStanding ? visibleFeedback.filter((r) => !r.tags?.includes("workspace-feedback") || standing(r)) : visibleFeedback,
     recallInput.query,
     context.language,
     context.languageContext.locale,
     context.retrievalProfile,
     context.queryAnalysis,
   );
+  let feedback = matchedFeedback;
+  let workspaceFeedbackFocusId: string | undefined;
+  if (includeStanding) {
+    const rankingQuery = recallInput.workspaceFeedbackQuery?.trim() || recallInput.query;
+    const rankingLocale = rankingQuery === recallInput.query || context.languageContext.localeSource === "explicit"
+      ? context.languageContext.locale : context.language.resolveFromText({ text: rankingQuery }).locale;
+    const { ranked, focusId } = rankWorkspaceFeedback(visibleFeedback.filter(standing), rankingQuery, context.language, rankingLocale);
+    workspaceFeedbackFocusId = focusId;
+    const selected = ranked.slice(0, WORKSPACE_FEEDBACK_LIMIT);
+    feedback = [...new Map([...selected, ...matchedFeedback].map((r) => [r.id, r])).values()].slice(0, WORKSPACE_FEEDBACK_LIMIT);
+  }
   const selectedArchives = selectArchives(
     content.archives,
     recallInput.query,
@@ -593,7 +618,14 @@ export async function assembleRecallResult(input: {
         ]),
       ).values()]
     : [];
-  const contextEvidence = selectEvidence(completeEvidence);
+  // A standing rule quotes its author already. Keep its audit evidence available
+  // on explicit evidence requests without injecting a second copy on ordinary turns.
+  const standingIds = includeStanding && !recallInput.includeEvidence
+    ? new Set(feedback.filter(standing).map((r) => r.id)) : undefined;
+  const contextEvidence = selectEvidence(standingIds?.size
+    ? completeEvidence.filter((e) => !e.linkedMemoryIds.length || e.linkedArchiveIds?.length ||
+        !e.linkedMemoryIds.every((id) => standingIds.has(id)))
+    : completeEvidence);
   const evidence = recallInput.includeEvidence
     ? completeEvidence
     : contextEvidence;
@@ -739,6 +771,7 @@ export async function assembleRecallResult(input: {
     journal,
     packet,
     metadata: {
+      ...(workspaceFeedbackFocusId && { workspaceFeedbackFocusId }),
       ...(assistantInfluence
         ? { assistantInfluence: finalizeAssistantInfluence(assistantInfluence)! }
         : {}),
@@ -765,6 +798,7 @@ export async function assembleRecallResult(input: {
       analysisMode: context.languageContext.analysisMode,
       ...(retrievalTrace ? { retrievalTrace } : {}),
       hits: buildHits({
+        includeWorkspaceFeedback: includeStanding,
         profile: filteredProfile,
         preferences,
         references,

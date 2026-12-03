@@ -19,7 +19,7 @@ for (const processes of [2, 4]) {
       for (let index = 0; index < processes; index++) {
         const readyPath = join(directory, `ready-${index}`);
         readyPaths.push(readyPath);
-        children.push(Bun.spawn([process.execPath, join(import.meta.dir, "fixtures/default-storage.concurrent-writer.ts")], {
+        children.push(Bun.spawn([process.execPath, "--no-env-file", join(import.meta.dir, "fixtures/default-storage.concurrent-writer.ts")], {
           stdin: new TextEncoder().encode(JSON.stringify({ database, userId: scope.userId, width: 16, offset: index * 16, readyPath, startPath })),
           stdout: "pipe", stderr: "pipe",
         }));

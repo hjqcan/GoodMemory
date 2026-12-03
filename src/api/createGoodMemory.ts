@@ -5,13 +5,6 @@ import {
   scopeToKey,
 } from "../domain/scope";
 import type { MemoryScope } from "../domain/scope";
-import { EVIDENCE_COLLECTION } from "../evidence/contracts";
-import {
-  EXPERIENCES_COLLECTION,
-  LEARNING_PROPOSALS_COLLECTION,
-  PROMOTION_RECORDS_COLLECTION,
-  SESSION_ARCHIVES_COLLECTION,
-} from "../evolution/contracts";
 import type { GoodMemoryTraceLink } from "../observability/contracts";
 import { renderMemoryPacket } from "../recall/contextBuilder";
 import { deleteVectorForCollection } from "./governance";
@@ -21,6 +14,8 @@ import {
   deleteMemorySupportingState,
   exportMemoryOperation,
   recordMatchesScope,
+  FORGETTABLE_COLLECTIONS,
+  setMemoryActiveOperation,
 } from "./memoryAdminOps";
 import type {
   ScopeBoundRecord,
@@ -40,6 +35,7 @@ import type {
   FeedbackInput,
   FeedbackResult,
   ForgetInput,
+  SetMemoryActiveInput,
   ForgetResult,
   GoodMemory,
   GoodMemoryConfig,
@@ -73,20 +69,6 @@ import {
 
 export type { InternalGoodMemoryOptions } from "./internalSupport";
 
-const FORGETTABLE_COLLECTIONS = [
-  "facts",
-  "feedback",
-  "profiles",
-  "preferences",
-  "references",
-  "notes",
-  "episodes",
-  SESSION_ARCHIVES_COLLECTION,
-  EVIDENCE_COLLECTION,
-  EXPERIENCES_COLLECTION,
-  LEARNING_PROPOSALS_COLLECTION,
-  PROMOTION_RECORDS_COLLECTION,
-] as const;
 function buildRememberTraceLinks(events: RememberResult["events"]): GoodMemoryTraceLink[] {
   const links: GoodMemoryTraceLink[] = [];
   for (const event of events) {
@@ -255,6 +237,11 @@ class GoodMemoryImpl implements GoodMemory {
         {
           contextFrame: input.contextFrame ?? this.config.governance?.contextFrame ?? true,
           suppressDuplicateEvidence: input.suppressDuplicateEvidence === true,
+          ...(input.stableFactOrder ? { stableFacts: input.recall.facts } : {}),
+          ...(input.prioritizeWorkspaceFeedback ? {
+            priorityFeedback: input.recall.feedback,
+            workspaceFeedbackFocusId: input.recall.metadata.workspaceFeedbackFocusId,
+          } : {}),
         },
       );
       await trace.succeeded({
@@ -270,6 +257,7 @@ class GoodMemoryImpl implements GoodMemory {
         ...(rendered.contextFrame ? { contextFrame: true } : {}),
         estimatedTokens: rendered.estimatedTokens,
         omittedSections: rendered.omittedSections,
+        ...(rendered.deliveredWorkspaceFeedbackIds && { deliveredWorkspaceFeedbackIds: rendered.deliveredWorkspaceFeedbackIds }),
         ...(trace.traceId ? { traceId: trace.traceId } : {}),
       };
     } catch (error) {
@@ -439,6 +427,11 @@ class GoodMemoryImpl implements GoodMemory {
       await trace.failed({ error });
       throw error;
     }
+  }
+
+  async setMemoryActive(input: SetMemoryActiveInput): Promise<boolean> {
+    assertStorageSafeExternalValue(input, "input");
+    return this.runScopeMutation(input.scope, () => setMemoryActiveOperation(this.assembly.documentStore, input), Boolean);
   }
 
   async forget(input: ForgetInput): Promise<ForgetResult> {
