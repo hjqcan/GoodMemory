@@ -57,6 +57,69 @@ it("delivers active standing instructions on a fresh short turn within the same 
   expect((await ask("draft", { referenceTime: "2020-01-01T00:00:00Z" })).context.content).not.toContain(first);
 });
 
+it("delivers the reviewed wording of the same author's workspace rule across revisions", async () => {
+  const memory = createGoodMemory({ storage: { provider: "memory" } });
+  const kit = createGoodMemoryRuntimeKit({ memory, includeWorkspaceFeedback: true });
+  const original = "整本书都照那个不肯见老朋友的方向写。";
+  const clarified = "先让旧友表明今日是否愿意见面，再写主人公如何应答。";
+  const final = "旧友自己决定是否见面，也可以只见一面而不同行。";
+  await kit.afterModelCall({ ...request, messages: [{ role: "user", content: original }] });
+  const other = "新角色的名字避开弃用的旧称。";
+  await kit.afterModelCall({ ...request, messages: [{ role: "user", content: other }] });
+  const root = (await memory.exportMemory({ scope })).durable.feedback.find((r) => r.rule === original)!;
+  const revise = (memoryId: string, content: string) => memory.reviseMemory({
+    scope, target: { memoryId }, revision: { content }, reason: "manual_review",
+    evidence: { source: "manual_review", excerpt: "依据已经保存的作者意见澄清适用范围。" },
+    idempotencyKey: content,
+  });
+  const first = await revise(root.id, clarified);
+  expect(first.outcome).toBe("superseded");
+  const next = await revise(first.newMemoryId!, final);
+  expect(next.outcome).toBe("superseded");
+  const ask = (workspaceId: string, maxMemoryTokens = 512) => kit.beforeModelCall({
+    scope: { ...scope, workspaceId, sessionId: "continuation" }, query: "接着写。", maxMemoryTokens,
+  });
+  const { context, recall } = await ask(scope.workspaceId);
+  expect(context.content).toContain(final);
+  expect(context.content).toContain(other);
+  for (const previous of [original, clarified]) expect(context.content).not.toContain(previous);
+  expect(context.deliveredWorkspaceFeedbackIds).toContain(next.newMemoryId!);
+  expect(recall?.metadata.hits.filter((h) => h.id === next.newMemoryId).map((h) => h.sourceMethod)).toEqual(["confirmed"]);
+  expect((await ask("different")).context.content).not.toContain(final);
+  const tight = (await ask(scope.workspaceId, 12)).context;
+  expect(tight.deliveredWorkspaceFeedbackIds ?? []).not.toContain(next.newMemoryId!);
+  expect(tight.content).not.toContain(final);
+  const exported = (await memory.exportMemory({ scope })).durable;
+  expect(exported.feedback.find((r) => r.id === root.id)?.rule).toBe(original);
+  expect(exported.evidence.some((e) => e.kind === "correction_context" &&
+    e.linkedMemoryIds.includes(next.newMemoryId!))).toBe(true);
+  const audit = await memory.recall({ scope, query: final, includeWorkspaceFeedback: true, includeEvidence: true });
+  expect(audit.evidence.some((e) => e.kind === "correction_context" && e.linkedMemoryIds.includes(next.newMemoryId!))).toBe(true);
+});
+
+it("preserves the lines of a qualified workspace rule and the boundary with the next rule", async () => {
+  const memory = createGoodMemory({ storage: { provider: "memory" } });
+  const kit = createGoodMemoryRuntimeKit({ memory, includeWorkspaceFeedback: true });
+  const rules = ["把简短手记放在场景收束后。\n仅在读者还需要线索时使用。", "已经弃用的名字不能再给新角色。"];
+  for (const content of rules) {
+    expect((await kit.afterModelCall({ ...request, messages: [{ role: "user", content }] })).requestSatisfied).toBe(true);
+  }
+  const next = await kit.beforeModelCall({ scope: { ...scope, sessionId: "next" }, query: "接着写。" });
+  const saved = (await memory.exportMemory({ scope })).durable.feedback;
+  for (const rule of rules) {
+    expect(next.context.content).toContain("\n- " + rule);
+    expect(next.context.deliveredWorkspaceFeedbackIds).toContain(saved.find((entry) => entry.rule === rule)?.id);
+  }
+  const multiline = rules[0]!;
+  const ruleId = saved.find((entry) => entry.rule === multiline)!.id;
+  for (const maxMemoryTokens of [24, 64, 128]) {
+    const { context } = await kit.beforeModelCall({ scope, query: "接着写。", maxMemoryTokens });
+    const delivered = context.deliveredWorkspaceFeedbackIds?.includes(ruleId) ?? false;
+    expect(context.content.includes(multiline.split("\n")[0]!)).toBe(delivered);
+    expect(context.content.includes(multiline)).toBe(delivered);
+  }
+});
+
 it("prioritizes whole workspace rules within the prompt budget and reports only delivered rule IDs", async () => {
   const memory = createGoodMemory({ storage: { provider: "memory" }, retrieval: { preset: "recommended" } });
   const kit = createGoodMemoryRuntimeKit({ memory, includeWorkspaceFeedback: true });

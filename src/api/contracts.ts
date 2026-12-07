@@ -320,6 +320,8 @@ export interface RecallResult {
   packet: MemoryPacket;
   metadata: {
     workspaceFeedbackFocusId?: string;
+    /** Policy-admitted revisions traced back to an explicitly saved rule in this workspace. */
+    reviewedWorkspaceFeedbackIds?: string[];
     assistantInfluence?: RecallAssistantInfluence;
     routingDecision: RoutingDecision;
     tokenCount: number;

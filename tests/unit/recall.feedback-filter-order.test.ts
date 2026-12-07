@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import { createFeedbackMemory, type FeedbackMemory } from "../../src/domain/records";
 import { createLanguageService } from "../../src/language";
-import { selectFeedback, selectFeedbackForProfile, selectFeedbackForQuery } from "../../src/recall/selectors/recordSelection";
+import { authoredWorkspaceFeedbackIds, selectFeedback, selectFeedbackForProfile, selectFeedbackForQuery } from "../../src/recall/selectors/recordSelection";
 
 const language = createLanguageService();
 const query = "Evaluate database migrations.";
@@ -19,6 +19,24 @@ const distractors = [
   record("cooking", "Use tables for culinary measurements.", 3),
 ];
 const selected = (records: FeedbackMemory[]) => selectFeedbackForQuery(records, query, language, "en", "general_chat").map(({ id }) => id);
+
+it("requires a reviewed standing rule to descend from an explicit rule in the same workspace", () => {
+  const scope = { userId: "synthetic", workspaceId: "book", agentId: "writer" };
+  const original = record("before", "Earlier rule", 1, { ...scope, appliesTo: "workspace", kind: "do",
+    tags: ["workspace-feedback"], sessionId: "original-session", lifecycle: "superseded", supersededBy: "after" });
+  const revised = { ...original, id: "after", rule: "Reviewed rule", lifecycle: "active" as const, supersededBy: null,
+    source: { ...original.source, method: "confirmed" as const }, evidence: ["correction"] };
+  const admits = (roots: FeedbackMemory[], next = revised) =>
+    authoredWorkspaceFeedbackIds([next, ...roots], scope).has(next.id);
+  expect(admits([original])).toBe(true);
+  expect(admits([])).toBe(false);
+  expect(admits([{ ...original, source: { ...original.source, method: "inferred" } }])).toBe(false);
+  expect(admits([{ ...original, workspaceId: "other" }])).toBe(false);
+  expect(admits([{ ...original, agentId: "another" }])).toBe(false);
+  expect(admits([{ ...original, lifecycle: "inactive" }])).toBe(false);
+  expect(admits([original], { ...revised, evidence: [] })).toBe(false);
+  expect(admits([original], { ...revised, sessionId: "other" })).toBe(false);
+});
 
 describe("feedback query filtering before final capacity", () => {
   it("does not lose a matching rule when unrelated rules fill the prior cap", () => {

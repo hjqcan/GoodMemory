@@ -241,6 +241,7 @@ class GoodMemoryImpl implements GoodMemory {
           ...(input.prioritizeWorkspaceFeedback ? {
             priorityFeedback: input.recall.feedback,
             workspaceFeedbackFocusId: input.recall.metadata.workspaceFeedbackFocusId,
+            reviewedWorkspaceFeedbackIds: input.recall.metadata.reviewedWorkspaceFeedbackIds,
           } : {}),
         },
       );

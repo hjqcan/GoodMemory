@@ -5,6 +5,7 @@ import type {
   ReferenceMemory,
 } from "../../domain/records";
 import { buildFeedbackIdentityKey, isActiveMemoryLifecycle } from "../../domain/records";
+import type { MemoryScope } from "../../domain/scope";
 import type { SessionArchive } from "../../domain/evolutionRecords";
 import type { LanguageQueryAnalysis, LanguageService } from "../../language";
 import { FEEDBACK_RECALL_LIMIT } from "../budgets";
@@ -31,6 +32,27 @@ import {
 } from "./selectionContext";
 
 const FEEDBACK_TOPIC_OVERLAP = 0.15;
+
+/** A reviewed version inherits standing only along the original explicit rule's own revision chain. */
+export function authoredWorkspaceFeedbackIds(records: FeedbackMemory[], scope: MemoryScope): Set<string> {
+  const rules = new Map(records.filter((r) => r.userId === scope.userId && r.tenantId === scope.tenantId &&
+    r.workspaceId === scope.workspaceId && r.agentId === scope.agentId &&
+    r.appliesTo === "workspace" && r.tags?.includes("workspace-feedback")).map((r) => [r.id, r]));
+  const authored = new Set<string>();
+  for (const root of rules.values()) {
+    if (root.source.method !== "explicit") continue;
+    let current: FeedbackMemory | undefined = root;
+    while (current && !authored.has(current.id)) {
+      authored.add(current.id);
+      if (current.lifecycle !== "superseded" || !current.supersededBy) break;
+      const next: FeedbackMemory | undefined = rules.get(current.supersededBy);
+      if (next?.source.method !== "confirmed" || next.kind !== root.kind ||
+          next.sessionId !== root.sessionId || !next.evidence?.length) break;
+      current = next;
+    }
+  }
+  return authored;
+}
 
 /** Keep ordinary lexical ties stable. For a weak match, a phrase specific to
  * one rule can identify the author's topic within a much longer pasted scene. */

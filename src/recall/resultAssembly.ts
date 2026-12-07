@@ -61,7 +61,7 @@ import { evaluateVerificationHints } from "../verify/policy";
 import type { TemporalConstraint } from "./recallPlan";
 
 import { selectNotes } from "./selectors/noteSelection";
-import { rankWorkspaceFeedback } from "./selectors/recordSelection";
+import { authoredWorkspaceFeedbackIds, rankWorkspaceFeedback } from "./selectors/recordSelection";
 import { WORKSPACE_FEEDBACK_LIMIT } from "./budgets";
 export async function assembleRecallResult(input: {
   config: RecallEngineConfig;
@@ -265,15 +265,15 @@ export async function assembleRecallResult(input: {
     factIsSupported,
   );
   const includeStanding = recallInput.includeWorkspaceFeedback && Boolean(recallInput.scope.workspaceId);
+  const workspaceRecords = includeStanding && content.projected
+    ? await config.repositories.feedback.listByScope(recallInput.scope) : content.feedback;
+  const authored = includeStanding ? authoredWorkspaceFeedbackIds(workspaceRecords, recallInput.scope) : new Set<string>();
   const standing = (record: (typeof content.feedback)[number]) =>
-    record.userId === recallInput.scope.userId && record.tenantId === recallInput.scope.tenantId &&
-    record.workspaceId === recallInput.scope.workspaceId && record.agentId === recallInput.scope.agentId &&
-    record.lifecycle === "active" && record.appliesTo === "workspace" &&
-    record.source.method === "explicit" && record.tags?.includes("workspace-feedback") &&
+    authored.has(record.id) && record.lifecycle === "active" &&
     Date.parse(record.updatedAt) <= Date.parse(context.currentReferenceTime);
   let feedbackPool = content.feedback;
   if (includeStanding && content.projected) {
-    const workspaceRules = (await config.repositories.feedback.listByScope(recallInput.scope)).filter(standing);
+    const workspaceRules = workspaceRecords.filter(standing);
     feedbackPool = [...new Map([...feedbackPool, ...workspaceRules].map((r) => [r.id, r])).values()];
   }
   const visibleFeedback = includeGuidanceLanes || includeStanding
@@ -293,6 +293,7 @@ export async function assembleRecallResult(input: {
   );
   let feedback = matchedFeedback;
   let workspaceFeedbackFocusId: string | undefined;
+  let reviewedWorkspaceFeedbackIds: string[] = [];
   if (includeStanding) {
     const rankingQuery = recallInput.workspaceFeedbackQuery?.trim() || recallInput.query;
     const rankingLocale = rankingQuery === recallInput.query || context.languageContext.localeSource === "explicit"
@@ -301,6 +302,7 @@ export async function assembleRecallResult(input: {
     workspaceFeedbackFocusId = focusId;
     const selected = ranked.slice(0, WORKSPACE_FEEDBACK_LIMIT);
     feedback = [...new Map([...selected, ...matchedFeedback].map((r) => [r.id, r])).values()].slice(0, WORKSPACE_FEEDBACK_LIMIT);
+    reviewedWorkspaceFeedbackIds = selected.filter((r) => r.source.method === "confirmed").map((r) => r.id);
   }
   const selectedArchives = selectArchives(
     content.archives,
@@ -618,10 +620,9 @@ export async function assembleRecallResult(input: {
         ]),
       ).values()]
     : [];
-  // A standing rule quotes its author already. Keep its audit evidence available
-  // on explicit evidence requests without injecting a second copy on ordinary turns.
-  const standingIds = includeStanding && !recallInput.includeEvidence
-    ? new Set(feedback.filter(standing).map((r) => r.id)) : undefined;
+  // The active wording is the writing instruction. Earlier wording and review notes
+  // remain available on evidence requests, including audits that link two versions.
+  const standingIds = recallInput.includeEvidence ? undefined : authored;
   const contextEvidence = selectEvidence(standingIds?.size
     ? completeEvidence.filter((e) => !e.linkedMemoryIds.length || e.linkedArchiveIds?.length ||
         !e.linkedMemoryIds.every((id) => standingIds.has(id)))
@@ -772,6 +773,7 @@ export async function assembleRecallResult(input: {
     packet,
     metadata: {
       ...(workspaceFeedbackFocusId && { workspaceFeedbackFocusId }),
+      ...(reviewedWorkspaceFeedbackIds.length && { reviewedWorkspaceFeedbackIds }),
       ...(assistantInfluence
         ? { assistantInfluence: finalizeAssistantInfluence(assistantInfluence)! }
         : {}),

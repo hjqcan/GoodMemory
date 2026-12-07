@@ -1052,6 +1052,7 @@ export function renderMemoryPacket(
     stableFacts?: readonly FactMemory[];
     priorityFeedback?: readonly FeedbackMemory[];
     workspaceFeedbackFocusId?: string;
+    reviewedWorkspaceFeedbackIds?: readonly string[];
   },
 ): { content: string; contextFrame?: true; estimatedTokens: number; omittedSections: string[]; deliveredWorkspaceFeedbackIds?: string[] } {
   const labels = packet.renderLabels ?? buildRenderLabels(
@@ -1103,7 +1104,8 @@ export function renderMemoryPacket(
       const title = output === "system_prompt_fragment" ? labels.user_memory_context : labels.developer_memory_notes;
       const rules = priorityRules;
       const confirmed = options.priorityFeedback.filter((r) => r.lifecycle === "active" &&
-        r.source.method === "explicit" && r.appliesTo === "workspace" &&
+        (r.source.method === "explicit" || (r.source.method === "confirmed" && options.reviewedWorkspaceFeedbackIds?.includes(r.id))) &&
+        r.appliesTo === "workspace" &&
         r.tags?.includes("workspace-feedback") && !isSteeringOnlyBehavioralPolicy(r));
       const other = summarizeFeedback(options.priorityFeedback.filter((r) => !r.tags?.includes("workspace-feedback")));
       if (other) sections[index] = { ...section, body: other };
@@ -1145,11 +1147,10 @@ export function renderMemoryPacket(
     { keepLeadingEntries: isFragment },
   );
   const frameLines = frame && kept.length > 0 ? [frame] : [];
-  // Prompt fragments flatten section bodies onto one line, except authored
-  // notes, whose Markdown structure is the point of the record.
-  const multilineFragmentTitles = new Set([labels.note]);
+  // Keep authored layout in notes and confirmed workspace feedback. The latter
+  // can contain a condition on the next line, followed by an independent rule.
   const renderFragmentSection = (section: { title: string; body: string }): string =>
-    multilineFragmentTitles.has(section.title)
+    section.title === labels.note || section === workspaceSection
       ? `${section.title}:\n${section.body}`
       : `${section.title}: ${section.body.replace(/\n/g, " ")}`;
 

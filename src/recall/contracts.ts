@@ -146,6 +146,7 @@ export interface RecallResult {
   packet: MemoryPacket;
   metadata: {
     workspaceFeedbackFocusId?: string;
+    reviewedWorkspaceFeedbackIds?: string[];
     assistantInfluence?: RecallAssistantInfluence;
     routingDecision: RoutingDecision;
     tokenCount: number;
