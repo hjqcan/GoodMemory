@@ -112,7 +112,7 @@
     "clean": "rm -rf dist",
     "build:js": "bun run scripts/build-package.ts",
     "build:inspector-web": "bun run --cwd apps/inspector-web build",
-    "build:types": "bunx tsc -p tsconfig.package.json",
+    "build:types": "bunx tsc -p tsconfig.package.json && bun run scripts/add-declaration-import-extensions.ts",
     "build": "bun run clean && bun run build:js && bun run build:types",
     "test": "bun test",
     "test:all": "bun --config=bunfig.all.toml test tests third-party",

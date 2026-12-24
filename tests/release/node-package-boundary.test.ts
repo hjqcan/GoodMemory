@@ -406,6 +406,23 @@ describe("node package boundary", () => {
       });
       expect(typeSmoke.exitCode).toBe(0);
 
+      const nodeNextTypeSmoke = await runCommand({
+        cmd: [
+          join(ROOT_PACKAGE_PATH, "node_modules/.bin/tsc"),
+          "-p",
+          "tsconfig.json",
+          "--noEmit",
+          "--module",
+          "nodenext",
+          "--moduleResolution",
+          "nodenext",
+        ],
+        cwd: workspaceRoot,
+        env: { ...RELEASE_TEST_ENV },
+      });
+      expect(nodeNextTypeSmoke.stdout).toBe("");
+      expect(nodeNextTypeSmoke.exitCode).toBe(0);
+
       const cliHelp = await runCommand({
         cmd: ["./node_modules/.bin/goodmemory", "--help"],
         cwd: workspaceRoot,

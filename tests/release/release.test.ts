@@ -882,7 +882,9 @@ describe("release metadata and docs", () => {
       "bun run clean && bun run build:js && bun run build:types",
     );
     expect(pkg.scripts?.["build:js"]).toBe("bun run scripts/build-package.ts");
-    expect(pkg.scripts?.["build:types"]).toBe("bunx tsc -p tsconfig.package.json");
+    expect(pkg.scripts?.["build:types"]).toBe(
+      "bunx tsc -p tsconfig.package.json && bun run scripts/add-declaration-import-extensions.ts",
+    );
     expect(pkg.scripts?.goodmemory).toBe("bun run scripts/goodmemory-cli.ts");
     expect(pkg.scripts?.["goodmemory:http-bridge"]).toBe(
       "bun run scripts/goodmemory-http-bridge.ts",
@@ -3818,7 +3820,7 @@ describe("release metadata and docs", () => {
     );
 
     expect(workflow).toContain("Install sqlite-vss Linux prerequisites");
-    expect(workflow).toContain("sudo apt-get install -y libgomp1 libatlas-base-dev liblapack-dev");
+    expect(workflow).toContain("sudo apt-get install -y libgomp1 libblas3 liblapack3");
     expect(workflow.indexOf("Install sqlite-vss Linux prerequisites")).toBeLessThan(
       workflow.indexOf("Install dependencies"),
     );
